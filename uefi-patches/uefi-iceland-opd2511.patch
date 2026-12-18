@@ -1,0 +1,2764 @@
+diff --git a/Platforms/OnePlus/icelandPkg/DeviceBuild.py b/Platforms/OnePlus/icelandPkg/DeviceBuild.py
+index 7f7f8a5..e2e5819 100755
+--- a/Platforms/OnePlus/icelandPkg/DeviceBuild.py
++++ b/Platforms/OnePlus/icelandPkg/DeviceBuild.py
+@@ -57,7 +57,7 @@ class SettingsManager (UpdateSettingsManager, SetupSettingsManager, PrEvalSettin
+ 
+     def GetRequiredSubmodules (self):
+         return [
+-            RequiredSubmodule ("Binaries", True),
++            # opd2511: Binaries 以普通文件随仓库分发（不再作为 git 子模块）。
+             RequiredSubmodule ("Common/Mu", True),
+             RequiredSubmodule ("Common/Mu_OEM_Sample", True),
+             RequiredSubmodule ("Mu_Basecore", True),
+diff --git a/Platforms/OnePlus/icelandPkg/FdtBlob/Source.txt b/Platforms/OnePlus/icelandPkg/FdtBlob/Source.txt
+index fe2e745..e34dedc 100755
+--- a/Platforms/OnePlus/icelandPkg/FdtBlob/Source.txt
++++ b/Platforms/OnePlus/icelandPkg/FdtBlob/Source.txt
+@@ -2,7 +2,7 @@ FDT blob source for the provisional iceland UEFI scaffold.
+ 
+ CURRENT (provisional):
+   Source: live Android /sys/firmware/fdt captured read-only from the target tablet
+-          (OPD2513, 12GB+256GB) on 2026-12-12.
++          (OPD2511, 12GB+256GB) on 2026-12-12.
+   Local copy: device-evidence/dump/fdt.dtb (1,848,213 bytes; SHA-256 below)
+   Notes: Android runtime FDT, contains the device's real memory/reserved-memory/
+          panel/UFS nodes; large (has __symbols__ etc.). Trim with dtc on Linux
+@@ -10,11 +10,11 @@ CURRENT (provisional):
+              dtc -I dtb -O dtb -o oneplus-iceland-trimmed.dtb fdt.dtb   # then prune nodes
+ 
+ RECOMMENDED REPLACEMENTS (either):
+-  1) mainline Linux DTB for iceland (OPD2513/OPD2514):
++  1) mainline Linux DTB for iceland (OPD2511):
+        repos: mzakamin-hub/iceland-linux, FantomoTchi7/kaanapali-mainline-linux
+        (pma120/infiniti used the latter: commit 32514fcf0d6f24e2c40a9896b459d7c2726162d5)
+   2) DTB extracted from the stock vendor_boot_a partition (backed up in
+-     device-evidence/backup/opd2513-backup.tar).
++     device-evidence/backup/opd2511-backup.tar).
+ 
+ SHA-256 of the provisional blob:
+-  A2760CEE1DBF231D13C80E39137EA11A1AEF65A3D48615E1F068C950694A1A77
++  A2760CEE1DBF231D13C80E39137EA11A1AEF65A3D48615E1F068C950694A1A77
+diff --git a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+index c12bf23..413bf7a 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+@@ -1,115 +1,29 @@
+-﻿APRIORI DXE {
+-  INF MdeModulePkg/Core/Dxe/DxeMain.inf
+-  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+-  INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+-
+-  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
+-  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
+-  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
+-  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
+-  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+-  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+-  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QupDxe/QupDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/I3CMasterDxe/I3CMasterDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+-
+-  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+-  INF Binaries/iceland/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
+-  INF Binaries/iceland/MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
+-
+-  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+-
+-  INF FatPkg/EnhancedFatDxe/Fat.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
+-
+-  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/OplusExGpio/TLMMExDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PILDxe/PILDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+-
+-  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+-  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+-  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
+-  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
+-  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
+-  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
+-  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+-  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+-  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkSoccpDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLAGio.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+-
+-  INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+-  INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+-  INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+-
+-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/iceland/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
+-!else
+-  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+-!endif
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
+-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/iceland/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+-!endif
+-  INF Binaries/iceland/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UCDxe/UCDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+-
+-  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+-  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
+-  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
+-  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/RscDxe/RscDxe.inf
+-}
++APRIORI DXE {
++  INF MdeModulePkg/Core/Dxe/DxeMain.inf
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
++  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
++  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
++  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
++  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
++  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
++  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
++}
+diff --git a/Platforms/OnePlus/icelandPkg/Include/DXE.inc b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+index ba2f719..66423fe 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/DXE.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+@@ -1,110 +1,30 @@
+-﻿  INF MdeModulePkg/Core/Dxe/DxeMain.inf
+-  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+-
+-  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
+-  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
+-  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
+-  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
+-  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
+-
+-  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+-  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+-  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+-  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
+-  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
+-  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
+-  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+-  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+-  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+-  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf 
+-  INF Binaries/iceland/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QupDxe/QupDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/I3CMasterDxe/I3CMasterDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+-
+-  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
+-
+-  INF Binaries/iceland/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
+-  INF Binaries/iceland/MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
+-
+-  INF FatPkg/EnhancedFatDxe/Fat.inf
+-  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
+-  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/RscDxe/RscDxe.inf
+-
+-  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+-  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
+-  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
+-  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
+-  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+-
+-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/iceland/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+-!endif
+-  INF Binaries/iceland/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+-
+-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/iceland/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
+-!else
+-  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+-!endif
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/OplusExGpio/TLMMExDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
+-  #INF Binaries/iceland/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkSoccpDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLAGio.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+-
+-  INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+-  INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+-  INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+-
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/UCDxe/UCDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PILDxe/PILDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
++  INF MdeModulePkg/Core/Dxe/DxeMain.inf
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF FatPkg/EnhancedFatDxe/Fat.inf
++  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
++  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
++  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
++  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
++  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
++  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
++  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+diff --git a/Platforms/OnePlus/icelandPkg/Include/RAW.inc b/Platforms/OnePlus/icelandPkg/Include/RAW.inc
+index 5951e2a..2c1097a 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/RAW.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/RAW.inc
+@@ -1,401 +1,406 @@
+-﻿  FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
+-    SECTION UI = "SecParti.cfg"
+-    SECTION RAW = Binaries/iceland/RawFiles/SecParti.cfg
+-  }
+-
+-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  FILE FREEFORM = 7251BA14-24A5-4826-A679-77B971EC1ED4 {
+-    SECTION UI = "Panel_AD296_P_3_A0020_dsc_cmd_evt.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AD296_P_3_A0020_dsc_cmd_evt.xml
+-  }
+-
+-  FILE FREEFORM = A2AA2AFA-B2D1-4CDE-B36E-E19D1E5FA327 {
+-    SECTION UI = "Panel_AD296_P_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AD296_P_3_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 800F0A83-241D-4742-A1F5-40721665AFBD {
+-    SECTION UI = "Panel_AA601_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AA601_P_7_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = DF336C92-7446-4BA4-948F-54C9A9EA2C30 {
+-    SECTION UI = "sprconfig_dsi_panel_AA601_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AA601_P_7_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 694D9FD3-4BF9-4C97-BCCD-901399F3D05B {
+-    SECTION UI = "Panel_AC180_P_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC180_P_3_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = CBF70DA4-692A-4828-B7DE-27461438A14A {
+-    SECTION UI = "sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 2E2FDF92-230A-4F89-9F25-439B723B0F45 {
+-    SECTION UI = "sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd_evt.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd_evt.xml
+-  }
+-
+-  FILE FREEFORM = 7F014FDF-848E-40A6-9AD9-45351D1DBEF2 {
+-    SECTION UI = "Panel_AC306_P_1_A0002_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC306_P_1_A0002_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 184B2944-D76C-4105-983C-D7E38BB353BE {
+-    SECTION UI = "Panel_AC140_S_3_A0014_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC140_S_3_A0014_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = F2F7E661-632E-40A0-A29F-9CB36A6D0BA3 {
+-    SECTION UI = "Panel_AC306_S_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC306_S_3_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = CE5C8E6A-FA0F-4108-B29B-8F47EB4E2278 {
+-    SECTION UI = "sprconfig_dsi_panel_AC306_S_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AC306_S_3_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 83B0C840-F2BD-4844-ABA2-E03B7CBE8C74 {
+-    SECTION UI = "Panel_AE084_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_7_A0020_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 77AE0C28-810F-451C-A52A-AB0F5D0BCE5C {
+-    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 466F7BCD-A1D6-4457-8E9B-19EB00720F04 {
+-    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd_dvt02.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd_dvt02.xml
+-  }
+-
+-  FILE FREEFORM = BD5B878E-BF5B-4544-968E-DDB20A700D34 {
+-    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd_dvt03.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd_dvt03.xml
+-  }
+-
+-  FILE FREEFORM = 8CAE2C55-FC5A-410B-812B-8CA22F572F36 {
+-    SECTION UI = "Panel_truly_wqxga_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 13AC9DC9-0092-4374-AE1A-06FF35950FD0 {
+-    SECTION UI = "Panel_truly_wqxga_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = FC6315F9-F8FE-4222-A1E3-226DF55D7592 {
+-    SECTION UI = "Panel_truly_wqxga_dual_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dual_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 95E7B040-26A2-4511-9ABB-1D95D6DA7082 {
+-    SECTION UI = "Panel_truly_wqxga_dual_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dual_vid.xml
+-  }
+-
+-  FILE FREEFORM = 8BC595B7-391A-4A9A-8256-5B9983B30392 {
+-    SECTION UI = "Panel_sharp_4k_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_4k_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 19B58ACD-B1F8-4078-B9A5-A33584B680E2 {
+-    SECTION UI = "Panel_sharp_4k_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_4k_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 0AE323D6-2EBE-11E8-8349-9BA636A0D80C {
+-    SECTION UI = "Panel_sharp_1080p_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_1080p_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 87273B42-311D-11E8-9324-DFB2DADFC3D1 {
+-    SECTION UI = "Panel_truly_1080p_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_1080p_cmd.xml
+-  }
+-
+-  FILE FREEFORM = BAFD3200-311D-11E8-8651-0FB3CACF38FB {
+-    SECTION UI = "Panel_truly_1080p_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_1080p_vid.xml
+-  }
+-
+-  FILE FREEFORM = 88CA5ABF-D0AC-4093-A68C-0CFAE1EF9635 {
+-    SECTION UI = "Panel_boe_amoled_wqhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_wqhd_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 6523A5C9-91CB-45C0-A2DC-25997CF23369 {
+-    SECTION UI = "Panel_boe_amoled_wqhd_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_wqhd_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = D7170685-5965-4B44-9305-37CDB199B9BE {
+-    SECTION UI = "Panel_boe_amoled_fhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_fhd_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 8F276EE4-E75E-4C3B-8BCC-C37771E26478 {
+-    SECTION UI = "Panel_nt36860_wqhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt36860_wqhd_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 6F2D4884-D8A0-11E9-AF7A-D77B1FE990EC {
+-    SECTION UI = "Panel_nt36860_wqhd_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt36860_wqhd_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 81CE7295-491D-4E3F-AAA7-AB43FEF2F615 {
+-    SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 8297C793-9861-422C-9F67-D447AF1EA812 {
+-    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 61156380-EB8A-4618-940F-AB9BDEA1EEC2 {
+-    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml
+-  }
+-
+-  FILE FREEFORM = 44B09226-C2B4-45ED-AA6F-6686DB103978 {
+-    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = D3F8580C-CCB8-4804-BB03-776E7B542FC2 {
+-    SECTION UI = "Panel_secondary_truly_1080p_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_truly_1080p_cmd.xml
+-  }
+-
+-  FILE FREEFORM = D192FEE9-6A04-4BE8-ABFE-5534E2B457EC {
+-    SECTION UI = "Panel_secondary_truly_1080p_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_truly_1080p_vid.xml
+-  }
+-
+-  FILE FREEFORM = 9874B60A-6B80-4D76-8EEB-7862C780EC03 {
+-    SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml
+-  }
+-
+-  FILE FREEFORM = BC28E12E-C7E0-47F9-BBF9-0B45ED6F4B18 {
+-    SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml
+-  }
+-
+-  FILE FREEFORM = 637AD94D-7D9B-4D5F-B420-770B65BECDA8 {
+-    SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = AE3F9548-010C-4AEC-A9D2-4AE3E16D2F8B {
+-    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 12372575-2A07-4C4E-BE92-6093A55FED33 {
+-    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 36630E03-0236-4983-ABDE-F982B23419FE {
+-    SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 573FA171-1D5C-4C12-BDC8-19DCEFBBD483 {
+-    SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 0A60AF27-D18D-452F-BB8B-1A886F7F6CCC {
+-    SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 81466938-BB9E-43DC-A208-A41BA82A5861 {
+-    SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 23EB5E2D-4A4D-4B35-BB7B-BE39D7EE440D {
+-    SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = A413F4E1-50FE-4848-82F1-EFB814608221 {
+-    SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = EB0A97F6-39DB-41D4-9B3C-CA3BADC144B4 {
+-    SECTION UI = "Panel_truly_wqxga_cmd_splitlink.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_cmd_splitlink.xml
+-  }
+-
+-  FILE FREEFORM = F4A245C8-940E-4523-A53B-82E3C8BC6970 {
+-    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml
+-  }
+-
+-  FILE FREEFORM = 3DE03011-41E8-4353-A4E5-02721E71A0F4 {
+-    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml
+-  }
+-
+-  FILE FREEFORM = 0EF4D970-0B59-4AF4-A8F7-F6A239EED792 {
+-    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+-  }
+-
+-  FILE FREEFORM = 95FA1AB2-A4C8-4891-ABD3-3DE4BAB07680 {
+-    SECTION UI = "Panel_rumi_cwb_vga_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_rumi_cwb_vga_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 138816EF-44B3-4FA1-9F8C-CA23B0AC72CD {
+-    SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 54603FD1-6CD3-469E-A2FB-D0759525C423 {
+-    SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 564F33FA-E572-4678-A575-AF6AC20ED2BD {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 939DFDDF-82A2-459D-9E28-A38719B059B5 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml
+-  }
+-
+-  FILE FREEFORM = 3D2431EB-AD6D-4753-B13C-26D4E7789A2E {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 059BCC95-F398-411D-950D-02FD9F224755 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml
+-  }
+-
+-  FILE FREEFORM = 019F1D56-BF74-49A3-9918-0E8125E101D2 {
+-    SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = F019FF29-21E0-40C9-A93D-E13037A5E998 {
+-    SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 67A9E045-A85A-4FDC-8AB6-3BB515F9F1E7 {
+-    SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 7CFCD59F-3C6C-44D1-88F7-C84FF7457B7F {
+-    SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 1B968D68-BD92-41F6-8529-EF1020A2003E {
+-    SECTION UI = "Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml
+-  }
+-
+-  FILE FREEFORM = 5404E828-36D2-46C8-980F-CB74E505718A {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml
+-  }
+-
+-  FILE FREEFORM = 0E21C2B3-F417-4AC8-891F-12BBFAA96FE6 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml
+-  }
+-
+-  FILE FREEFORM = 52C03F36-4308-4DC5-8AC6-651120F23856 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml
+-  }
+-
+-  FILE FREEFORM = 1A652C6C-24B6-451E-B8D5-D50A735F8442 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml
+-  }
+-
+-  FILE FREEFORM = 2CED8194-4AE6-492E-8F68-E2D2D695688D {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml
+-  }
+-
+-  FILE FREEFORM = C9B533B5-A619-4797-912D-8B93A9A026B5 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml
+-  }
+-
+-  FILE FREEFORM = FD90858A-DA7E-4A5C-B2AB-4622DB7EFA63 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml
+-  }
+-
+-  FILE FREEFORM = C37F9620-E4D0-4821-92E5-B5013B9D3EB7 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml
+-  }
+-
+-  FILE FREEFORM = 035B1D20-1829-46EA-87D7-0A02C49E000E {
+-    SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml
+-  }
+-
+-  FILE FREEFORM = 28A1E1E3-26D1-4413-9EC2-7F507847D119 {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_spr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_spr.xml
+-  }
+-
+-  FILE FREEFORM = FAA15BC9-99BC-40B7-A423-58690009DF2E {
+-    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_spr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_spr.xml
+-  }
+-
+-  FILE FREEFORM = 0763B85C-45E3-4966-B1FD-D3D053C85A95 {
+-    SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+-  }
+-
+-  FILE FREEFORM = 2ECFB0AF-93AF-4A3B-B420-43D46F77DF55 {
+-    SECTION UI = "Panel_Samsung_Esync.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_Samsung_Esync.xml
+-  }
+-
+-  FILE FREEFORM = 81D00687-181B-4B23-A1CC-85FE6B9E25E6 {
+-    SECTION UI = "Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = 7EA75A5E-2530-402E-993C-3052AD8F1863 {
+-    SECTION UI = "Panel_nt37802_120hz_vhm_dsc_vid.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37802_120hz_vhm_dsc_vid.xml
+-  }
+-
+-  FILE FREEFORM = D2DE51EA-F5EA-481D-97AB-1FDBF2858803 {
+-    SECTION UI = "Panel_Samsung_Esync_Mrr.xml"
+-    SECTION RAW = Binaries/iceland/RawFiles/Panel_Samsung_Esync_Mrr.xml
+-  }
+-
+-  FILE FREEFORM = 03E9256F-E621-48D8-8576-7E3B4FCF2D41 {
+-    SECTION UI = "PanelSimConfig.csv"
+-    SECTION RAW = Binaries/iceland/RawFiles/PanelSimConfig.csv
+-  }
+-!endif
++  FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
++    SECTION UI = "SecParti.cfg"
++    SECTION RAW = Binaries/iceland/RawFiles/SecParti.cfg
++  }
++
++!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
++  FILE FREEFORM = 8A8D5E34-B47C-4C6C-91C9-25B4A9705DF6 {
++    SECTION UI = "Panel_XN251_P_D_A0024_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_XN251_P_D_A0024_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 7251BA14-24A5-4826-A679-77B971EC1ED4 {
++    SECTION UI = "Panel_AD296_P_3_A0020_dsc_cmd_evt.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AD296_P_3_A0020_dsc_cmd_evt.xml
++  }
++
++  FILE FREEFORM = A2AA2AFA-B2D1-4CDE-B36E-E19D1E5FA327 {
++    SECTION UI = "Panel_AD296_P_3_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AD296_P_3_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 800F0A83-241D-4742-A1F5-40721665AFBD {
++    SECTION UI = "Panel_AA601_P_7_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AA601_P_7_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = DF336C92-7446-4BA4-948F-54C9A9EA2C30 {
++    SECTION UI = "sprconfig_dsi_panel_AA601_P_7_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AA601_P_7_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 694D9FD3-4BF9-4C97-BCCD-901399F3D05B {
++    SECTION UI = "Panel_AC180_P_3_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC180_P_3_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = CBF70DA4-692A-4828-B7DE-27461438A14A {
++    SECTION UI = "sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 2E2FDF92-230A-4F89-9F25-439B723B0F45 {
++    SECTION UI = "sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd_evt.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AD296_P_3_A0020_dsc_cmd_evt.xml
++  }
++
++  FILE FREEFORM = 7F014FDF-848E-40A6-9AD9-45351D1DBEF2 {
++    SECTION UI = "Panel_AC306_P_1_A0002_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC306_P_1_A0002_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 184B2944-D76C-4105-983C-D7E38BB353BE {
++    SECTION UI = "Panel_AC140_S_3_A0014_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC140_S_3_A0014_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = F2F7E661-632E-40A0-A29F-9CB36A6D0BA3 {
++    SECTION UI = "Panel_AC306_S_3_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AC306_S_3_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = CE5C8E6A-FA0F-4108-B29B-8F47EB4E2278 {
++    SECTION UI = "sprconfig_dsi_panel_AC306_S_3_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/sprconfig_dsi_panel_AC306_S_3_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 83B0C840-F2BD-4844-ABA2-E03B7CBE8C74 {
++    SECTION UI = "Panel_AE084_P_7_A0020_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_7_A0020_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 77AE0C28-810F-451C-A52A-AB0F5D0BCE5C {
++    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 466F7BCD-A1D6-4457-8E9B-19EB00720F04 {
++    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd_dvt02.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd_dvt02.xml
++  }
++
++  FILE FREEFORM = BD5B878E-BF5B-4544-968E-DDB20A700D34 {
++    SECTION UI = "Panel_AE084_P_3_A0033_dsc_cmd_dvt03.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_AE084_P_3_A0033_dsc_cmd_dvt03.xml
++  }
++
++  FILE FREEFORM = 8CAE2C55-FC5A-410B-812B-8CA22F572F36 {
++    SECTION UI = "Panel_truly_wqxga_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 13AC9DC9-0092-4374-AE1A-06FF35950FD0 {
++    SECTION UI = "Panel_truly_wqxga_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dsc_vid.xml
++  }
++
++  FILE FREEFORM = FC6315F9-F8FE-4222-A1E3-226DF55D7592 {
++    SECTION UI = "Panel_truly_wqxga_dual_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dual_cmd.xml
++  }
++
++  FILE FREEFORM = 95E7B040-26A2-4511-9ABB-1D95D6DA7082 {
++    SECTION UI = "Panel_truly_wqxga_dual_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_dual_vid.xml
++  }
++
++  FILE FREEFORM = 8BC595B7-391A-4A9A-8256-5B9983B30392 {
++    SECTION UI = "Panel_sharp_4k_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_4k_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 19B58ACD-B1F8-4078-B9A5-A33584B680E2 {
++    SECTION UI = "Panel_sharp_4k_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_4k_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 0AE323D6-2EBE-11E8-8349-9BA636A0D80C {
++    SECTION UI = "Panel_sharp_1080p_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_1080p_cmd.xml
++  }
++
++  FILE FREEFORM = 87273B42-311D-11E8-9324-DFB2DADFC3D1 {
++    SECTION UI = "Panel_truly_1080p_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_1080p_cmd.xml
++  }
++
++  FILE FREEFORM = BAFD3200-311D-11E8-8651-0FB3CACF38FB {
++    SECTION UI = "Panel_truly_1080p_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_1080p_vid.xml
++  }
++
++  FILE FREEFORM = 88CA5ABF-D0AC-4093-A68C-0CFAE1EF9635 {
++    SECTION UI = "Panel_boe_amoled_wqhd_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_wqhd_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 6523A5C9-91CB-45C0-A2DC-25997CF23369 {
++    SECTION UI = "Panel_boe_amoled_wqhd_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_wqhd_dsc_vid.xml
++  }
++
++  FILE FREEFORM = D7170685-5965-4B44-9305-37CDB199B9BE {
++    SECTION UI = "Panel_boe_amoled_fhd_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_boe_amoled_fhd_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 8F276EE4-E75E-4C3B-8BCC-C37771E26478 {
++    SECTION UI = "Panel_nt36860_wqhd_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt36860_wqhd_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 6F2D4884-D8A0-11E9-AF7A-D77B1FE990EC {
++    SECTION UI = "Panel_nt36860_wqhd_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt36860_wqhd_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 81CE7295-491D-4E3F-AAA7-AB43FEF2F615 {
++    SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 8297C793-9861-422C-9F67-D447AF1EA812 {
++    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 61156380-EB8A-4618-940F-AB9BDEA1EEC2 {
++    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml
++  }
++
++  FILE FREEFORM = 44B09226-C2B4-45ED-AA6F-6686DB103978 {
++    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = D3F8580C-CCB8-4804-BB03-776E7B542FC2 {
++    SECTION UI = "Panel_secondary_truly_1080p_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_truly_1080p_cmd.xml
++  }
++
++  FILE FREEFORM = D192FEE9-6A04-4BE8-ABFE-5534E2B457EC {
++    SECTION UI = "Panel_secondary_truly_1080p_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_truly_1080p_vid.xml
++  }
++
++  FILE FREEFORM = 9874B60A-6B80-4D76-8EEB-7862C780EC03 {
++    SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml
++  }
++
++  FILE FREEFORM = BC28E12E-C7E0-47F9-BBF9-0B45ED6F4B18 {
++    SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml
++  }
++
++  FILE FREEFORM = 637AD94D-7D9B-4D5F-B420-770B65BECDA8 {
++    SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = AE3F9548-010C-4AEC-A9D2-4AE3E16D2F8B {
++    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 12372575-2A07-4C4E-BE92-6093A55FED33 {
++    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 36630E03-0236-4983-ABDE-F982B23419FE {
++    SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 573FA171-1D5C-4C12-BDC8-19DCEFBBD483 {
++    SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 0A60AF27-D18D-452F-BB8B-1A886F7F6CCC {
++    SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 81466938-BB9E-43DC-A208-A41BA82A5861 {
++    SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 23EB5E2D-4A4D-4B35-BB7B-BE39D7EE440D {
++    SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = A413F4E1-50FE-4848-82F1-EFB814608221 {
++    SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = EB0A97F6-39DB-41D4-9B3C-CA3BADC144B4 {
++    SECTION UI = "Panel_truly_wqxga_cmd_splitlink.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_truly_wqxga_cmd_splitlink.xml
++  }
++
++  FILE FREEFORM = F4A245C8-940E-4523-A53B-82E3C8BC6970 {
++    SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml
++  }
++
++  FILE FREEFORM = 3DE03011-41E8-4353-A4E5-02721E71A0F4 {
++    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml
++  }
++
++  FILE FREEFORM = 0EF4D970-0B59-4AF4-A8F7-F6A239EED792 {
++    SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
++  }
++
++  FILE FREEFORM = 95FA1AB2-A4C8-4891-ABD3-3DE4BAB07680 {
++    SECTION UI = "Panel_rumi_cwb_vga_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_rumi_cwb_vga_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 138816EF-44B3-4FA1-9F8C-CA23B0AC72CD {
++    SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 54603FD1-6CD3-469E-A2FB-D0759525C423 {
++    SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 564F33FA-E572-4678-A575-AF6AC20ED2BD {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 939DFDDF-82A2-459D-9E28-A38719B059B5 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml
++  }
++
++  FILE FREEFORM = 3D2431EB-AD6D-4753-B13C-26D4E7789A2E {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 059BCC95-F398-411D-950D-02FD9F224755 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml
++  }
++
++  FILE FREEFORM = 019F1D56-BF74-49A3-9918-0E8125E101D2 {
++    SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = F019FF29-21E0-40C9-A93D-E13037A5E998 {
++    SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 67A9E045-A85A-4FDC-8AB6-3BB515F9F1E7 {
++    SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 7CFCD59F-3C6C-44D1-88F7-C84FF7457B7F {
++    SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 1B968D68-BD92-41F6-8529-EF1020A2003E {
++    SECTION UI = "Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml
++  }
++
++  FILE FREEFORM = 5404E828-36D2-46C8-980F-CB74E505718A {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml
++  }
++
++  FILE FREEFORM = 0E21C2B3-F417-4AC8-891F-12BBFAA96FE6 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml
++  }
++
++  FILE FREEFORM = 52C03F36-4308-4DC5-8AC6-651120F23856 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml
++  }
++
++  FILE FREEFORM = 1A652C6C-24B6-451E-B8D5-D50A735F8442 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml
++  }
++
++  FILE FREEFORM = 2CED8194-4AE6-492E-8F68-E2D2D695688D {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml
++  }
++
++  FILE FREEFORM = C9B533B5-A619-4797-912D-8B93A9A026B5 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml
++  }
++
++  FILE FREEFORM = FD90858A-DA7E-4A5C-B2AB-4622DB7EFA63 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml
++  }
++
++  FILE FREEFORM = C37F9620-E4D0-4821-92E5-B5013B9D3EB7 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml
++  }
++
++  FILE FREEFORM = 035B1D20-1829-46EA-87D7-0A02C49E000E {
++    SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml
++  }
++
++  FILE FREEFORM = 28A1E1E3-26D1-4413-9EC2-7F507847D119 {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_spr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_spr.xml
++  }
++
++  FILE FREEFORM = FAA15BC9-99BC-40B7-A423-58690009DF2E {
++    SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_spr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_spr.xml
++  }
++
++  FILE FREEFORM = 0763B85C-45E3-4966-B1FD-D3D053C85A95 {
++    SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
++  }
++
++  FILE FREEFORM = 2ECFB0AF-93AF-4A3B-B420-43D46F77DF55 {
++    SECTION UI = "Panel_Samsung_Esync.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_Samsung_Esync.xml
++  }
++
++  FILE FREEFORM = 81D00687-181B-4B23-A1CC-85FE6B9E25E6 {
++    SECTION UI = "Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml
++  }
++
++  FILE FREEFORM = 7EA75A5E-2530-402E-993C-3052AD8F1863 {
++    SECTION UI = "Panel_nt37802_120hz_vhm_dsc_vid.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_nt37802_120hz_vhm_dsc_vid.xml
++  }
++
++  FILE FREEFORM = D2DE51EA-F5EA-481D-97AB-1FDBF2858803 {
++    SECTION UI = "Panel_Samsung_Esync_Mrr.xml"
++    SECTION RAW = Binaries/iceland/RawFiles/Panel_Samsung_Esync_Mrr.xml
++  }
++
++  FILE FREEFORM = 03E9256F-E621-48D8-8576-7E3B4FCF2D41 {
++    SECTION UI = "PanelSimConfig.csv"
++    SECTION RAW = Binaries/iceland/RawFiles/PanelSimConfig.csv
++  }
++!endif
+diff --git a/Platforms/OnePlus/icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf b/Platforms/OnePlus/icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+index 5c24c6b..3f61c85 100755
+--- a/Platforms/OnePlus/icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
++++ b/Platforms/OnePlus/icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+@@ -1,4 +1,4 @@
+-﻿[Defines]
++[Defines]
+   INF_VERSION                    = 0x00010005
+   BASE_NAME                      = ConfigurationMapLib
+   FILE_GUID                      = D7DDE228-62E4-43E3-B5A1-AB29FB9B0A35
+diff --git a/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf b/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf
+index e257d04..0946b7f 100755
+--- a/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf
++++ b/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf
+@@ -1,4 +1,4 @@
+-﻿[Defines]
++[Defines]
+   INF_VERSION                    = 0x00010005
+   BASE_NAME                      = MemoryMapLib
+   FILE_GUID                      = 375C4FF0-1905-4BA7-A5CA-7D40D25F5EF3
+diff --git a/Platforms/OnePlus/icelandPkg/iceland.dec b/Platforms/OnePlus/icelandPkg/iceland.dec
+index 5f28270..e69de29 100755
+--- a/Platforms/OnePlus/icelandPkg/iceland.dec
++++ b/Platforms/OnePlus/icelandPkg/iceland.dec
+@@ -1 +0,0 @@
+-﻿
+\ No newline at end of file
+diff --git a/Platforms/OnePlus/icelandPkg/iceland.dsc b/Platforms/OnePlus/icelandPkg/iceland.dsc
+index 9ef452c..cca7b4a 100755
+--- a/Platforms/OnePlus/icelandPkg/iceland.dsc
++++ b/Platforms/OnePlus/icelandPkg/iceland.dsc
+@@ -1,95 +1,109 @@
+-﻿##
+-#
+-#  Copyright (c) 2011 - 2022, ARM Limited. All rights reserved.
+-#  Copyright (c) 2014, Linaro Limited. All rights reserved.
+-#  Copyright (c) 2015 - 2020, Intel Corporation. All rights reserved.
+-#  Copyright (c) 2018, Bingxing Wang. All rights reserved.
+-#  Copyright (c) Microsoft Corporation.
+-#
+-#  SPDX-License-Identifier: BSD-2-Clause-Patent
+-#
+-##
+-
+-################################################################################
+-#
+-# Defines Section - statements that will be processed to create a Makefile.
+-#
+-################################################################################
+-[Defines]
+-  PLATFORM_NAME                  = iceland
+-  PLATFORM_GUID                  = 7C1A2F4B-63E5-4E9A-9F2D-1A6C3B8E5D71
+-  PLATFORM_VERSION               = 0.1
+-  DSC_SPECIFICATION              = 0x00010005
+-  OUTPUT_DIRECTORY               = Build/icelandPkg
+-  SUPPORTED_ARCHITECTURES        = AARCH64
+-  BUILD_TARGETS                  = RELEASE|DEBUG
+-  SKUID_IDENTIFIER               = DEFAULT
+-  FLASH_DEFINITION               = icelandPkg/iceland.fdf
+-  USE_CUSTOM_DISPLAY_DRIVER      = 0
+-
+-  #
+-  # 0 = SM8850-AC
+-  # 1 = SM8850-5-AC
+-  # 2 = SM8850-1-AD
+-  #
+-  SOC_TYPE                       = 0
+-
+-!include KaanapaliPkg/KaanapaliPkg.dsc.inc
+-
+-[PcdsFixedAtBuild]
+-  #
+-  # DDR Memory
+-  #
+-  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
+-
+-  #
+-  # UEFI Stack
+-  #
+-  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xC6E0D000
+-  gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000
+-
+-  #
+-  # SMBIOS
+-  #
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemManufacturer|"OnePlus"
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Pad 3 Pro"
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"iceland"
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"OPD2513"
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"OPD2513"
+-  #
+-  # iceland = OnePlus Pad 3 Pro (OPD2513), SM8850P variant of the Kaanapali SoC.
++##
++#
++#  Copyright (c) 2011 - 2022, ARM Limited. All rights reserved.
++#  Copyright (c) 2014, Linaro Limited. All rights reserved.
++#  Copyright (c) 2015 - 2020, Intel Corporation. All rights reserved.
++#  Copyright (c) 2018, Bingxing Wang. All rights reserved.
++#  Copyright (c) Microsoft Corporation.
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++#
++##
++
++################################################################################
++#
++# Defines Section - statements that will be processed to create a Makefile.
++#
++################################################################################
++[Defines]
++  PLATFORM_NAME                  = iceland
++  PLATFORM_GUID                  = 7C1A2F4B-63E5-4E9A-9F2D-1A6C3B8E5D71
++  PLATFORM_VERSION               = 0.1
++  DSC_SPECIFICATION              = 0x00010005
++  OUTPUT_DIRECTORY               = Build/icelandPkg
++  SUPPORTED_ARCHITECTURES        = AARCH64
++  BUILD_TARGETS                  = RELEASE|DEBUG
++  SKUID_IDENTIFIER               = DEFAULT
++  FLASH_DEFINITION               = icelandPkg/iceland.fdf
++  USE_CUSTOM_DISPLAY_DRIVER      = 0
++
++  #
++  # 0 = SM8850-AC
++  # 1 = SM8850-5-AC
++  # 2 = SM8850-1-AD
++  #
++  SOC_TYPE                       = 0
++
++!include KaanapaliPkg/KaanapaliPkg.dsc.inc
++
++[PcdsFixedAtBuild]
++  #
++  # DDR Memory
++  #
++  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
++
++  #
++  # UEFI Stack
++  #
++  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xC6E0D000
++  gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000
++
++  #
++  # SMBIOS
++  #
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemManufacturer|"OnePlus"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Pad 5 Pro"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"iceland"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"OPD2511"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"OPD2511"
++  #
++  # iceland = OPPO Pad 5 Pro (OPD2511), SM8850P variant of the Kaanapali SoC.
+   # NOTE: KaanapaliPkg only defines SM8850-AC / SM8850-5-AC / SM8850-1-AD via SOC_TYPE.
+   #       SOC_TYPE=0 (SM8850-AC) is used as the starting point; verify against SM8850P PCDs.
+   #
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"SM8850P"
+-
+-  #
+-  # Simple Frame Buffer
+-  #
+-  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|3392
+-  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2400
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"SM8850P"
++
++  #
++  # Simple Frame Buffer
++  #
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|3392
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2400
+   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|0
+   # TODO(iceland): FD base/size come from Resources/Configs/iceland.toml (0xC6900000/0x300000, same as pma120/infiniti).
+-  # TODO(iceland): PcdCPUCoresStackBase 0xC6E0D000 stays below 4 GiB and is reachable on the 12 GB unit; verify in UEFI log.
+-
+-  #
+-  # Platform PEI
+-  #
+-  gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
+-
+-[LibraryClasses]
+-  #
+-  # Memory Libraries
+-  #
+-  MemoryMapLib|icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf
+-
+-  #
+-  # QCOM Libraries
+-  #
+-  ConfigurationMapLib|icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+-
+-[Components]
+-  #
+-  # ACPI Tables
+-  #
+-  #iceland/AcpiTables.inf
++  # TODO(iceland): PcdCPUCoresStackBase 0xC6E0D000 stays below 4 GiB and is reachable on the 12 GB unit; verify in UEFI log.
++
++  #
++  # Platform PEI
++  #
++  gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
++
++[LibraryClasses]
++  #
++  # Memory Libraries
++  #
++  MemoryMapLib|icelandPkg/Library/MemoryMapLib/MemoryMapLib.inf
++
++  #
++  # QCOM Libraries
++  #
++  ConfigurationMapLib|icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
++
++  # UniXNU / DarwinBoot
++  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
++  FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
++  HobLib|MdePkg/Library/DxeHobLib/DxeHobLib.inf
++
++[Components]
++  #
++  # ACPI Tables
++  #
++  #iceland/AcpiTables.inf
++
++  # UniXNU Boot Manager + DarwinBoot XNU Loader
++  MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++  UniXNUPkg/Application/UniXNU/UniXNU.inf
++  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
++  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++  DarwinBootPkg/Driver/DarwinBoot.inf
+diff --git a/Platforms/OnePlus/icelandPkg/iceland.fdf b/Platforms/OnePlus/icelandPkg/iceland.fdf
+index 8c71ea4..88b0ba3 100755
+--- a/Platforms/OnePlus/icelandPkg/iceland.fdf
++++ b/Platforms/OnePlus/icelandPkg/iceland.fdf
+@@ -1,136 +1,144 @@
+-﻿##
+-#  Copyright (c) 2018, Linaro Limited. All rights reserved.
+-#
+-#  SPDX-License-Identifier: BSD-2-Clause-Patent
+-##
+-
+-################################################################################
+-#
+-# FD Section
+-# The [FD] Section is made up of the definition statements and a
+-# description of what goes into  the Flash Device Image.  Each FD section
+-# defines one flash "device" image.  A flash device image may be one of
+-# the following: Removable media bootable image (like a boot floppy
+-# image,) an Option ROM image (that would be "flashed" into an add-in
+-# card,) a System "Flash"  image (that would be burned into a system's
+-# flash) or an Update ("Capsule") image that will be used to update and
+-# existing system flash.
+-#
+-################################################################################
+-
+-[FD.SILICIUM_UEFI]
+-BaseAddress   = $(FD_BASE)|gArmTokenSpaceGuid.PcdFdBaseAddress # The base address of the FLASH Device.
+-Size          = $(FD_SIZE)|gArmTokenSpaceGuid.PcdFdSize        # The size in bytes of the FLASH Device
+-ErasePolarity = 1
+-
+-# This one is tricky, it must be: BlockSize * NumBlocks = Size
+-BlockSize     = 0x1000
+-NumBlocks     = $(FD_BLOCKS)
+-
+-################################################################################
+-#
+-# Following are lists of FD Region layout which correspond to the locations of different
+-# images within the flash device.
+-#
+-# Regions must be defined in ascending order and may not overlap.
+-#
+-# A Layout Region start with a eight digit hex offset (leading "0x" required) followed by
+-# the pipe "|" character, followed by the size of the region, also in hex with the leading
+-# "0x" characters. Like:
+-# Offset|Size
+-# PcdOffsetCName|PcdSizeCName
+-# RegionType <FV, DATA, or FILE>
+-#
+-################################################################################
+-
+-0x00000000|$(FD_SIZE)
+-gArmTokenSpaceGuid.PcdFvBaseAddress|gArmTokenSpaceGuid.PcdFvSize
+-FV = FVMAIN_COMPACT
+-
+-################################################################################
+-#
+-# FV Section
+-#
+-# [FV] section is used to define what components or modules are placed within a flash
+-# device file.  This section also defines order the components and modules are positioned
+-# within the image.  The [FV] section consists of define statements, set statements and
+-# module statements.
+-#
+-################################################################################
+-
+-[FV.FvMain]
+-FvNameGuid         = CD8D4C84-20AD-4073-8A28-3400FAE05941
+-BlockSize          = 0x1000
+-NumBlocks          = 0        # This FV gets compressed so make it just big enough
+-FvAlignment        = 8        # FV alignment and FV attributes setting.
+-ERASE_POLARITY     = 1
+-MEMORY_MAPPED      = TRUE
+-STICKY_WRITE       = TRUE
+-LOCK_CAP           = TRUE
+-LOCK_STATUS        = TRUE
+-WRITE_DISABLED_CAP = TRUE
+-WRITE_ENABLED_CAP  = TRUE
+-WRITE_STATUS       = TRUE
+-WRITE_LOCK_CAP     = TRUE
+-WRITE_LOCK_STATUS  = TRUE
+-READ_DISABLED_CAP  = TRUE
+-READ_ENABLED_CAP   = TRUE
+-READ_STATUS        = TRUE
+-READ_LOCK_CAP      = TRUE
+-READ_LOCK_STATUS   = TRUE
+-
+-  !include Include/APRIORI.inc
+-  !include Include/DXE.inc
+-  !include Include/RAW.inc
+-
+-  # RAM Manager
+-  INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
+-
+-  # SmBios
+-  INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
+-  INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf
+-
+-  # ACPI
+-  #INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+-  #INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
+-  #INF RuleOverride = ACPITABLE iceland/AcpiTables.inf
+-
+-  # IORT DT
+-  INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+-
+-  # Device Tree
+-  INF EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.inf
+-  FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
+-    SECTION RAW = icelandPkg/FdtBlob/oneplus-iceland.dtb
+-    SECTION UI = "DeviceTreeBlob"
+-  }
+-
+-  !include QcomPkg/Extra.fdf.inc
+-
+-[FV.FVMAIN_COMPACT]
+-FvAlignment        = 8
+-ERASE_POLARITY     = 1
+-MEMORY_MAPPED      = TRUE
+-STICKY_WRITE       = TRUE
+-LOCK_CAP           = TRUE
+-LOCK_STATUS        = TRUE
+-WRITE_DISABLED_CAP = TRUE
+-WRITE_ENABLED_CAP  = TRUE
+-WRITE_STATUS       = TRUE
+-WRITE_LOCK_CAP     = TRUE
+-WRITE_LOCK_STATUS  = TRUE
+-READ_DISABLED_CAP  = TRUE
+-READ_ENABLED_CAP   = TRUE
+-READ_STATUS        = TRUE
+-READ_LOCK_CAP      = TRUE
+-READ_LOCK_STATUS   = TRUE
+-
+-  INF SiliciumPkg/Sec/Sec.inf
+-
+-  FILE FV_IMAGE = 9E21FD93-9C72-4c15-8C4B-E77F1DB2D792 {
+-    SECTION GUIDED EE4E5898-3914-4259-9D6E-DC7BD79403CF PROCESSING_REQUIRED = TRUE {
+-      SECTION FV_IMAGE = FVMAIN
+-    }
+-  }
+-
+-  !include SiliciumPkg/Common.fdf.inc
++##
++#  Copyright (c) 2018, Linaro Limited. All rights reserved.
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++################################################################################
++#
++# FD Section
++# The [FD] Section is made up of the definition statements and a
++# description of what goes into  the Flash Device Image.  Each FD section
++# defines one flash "device" image.  A flash device image may be one of
++# the following: Removable media bootable image (like a boot floppy
++# image,) an Option ROM image (that would be "flashed" into an add-in
++# card,) a System "Flash"  image (that would be burned into a system's
++# flash) or an Update ("Capsule") image that will be used to update and
++# existing system flash.
++#
++################################################################################
++
++[FD.SILICIUM_UEFI]
++BaseAddress   = $(FD_BASE)|gArmTokenSpaceGuid.PcdFdBaseAddress # The base address of the FLASH Device.
++Size          = $(FD_SIZE)|gArmTokenSpaceGuid.PcdFdSize        # The size in bytes of the FLASH Device
++ErasePolarity = 1
++
++# This one is tricky, it must be: BlockSize * NumBlocks = Size
++BlockSize     = 0x1000
++NumBlocks     = $(FD_BLOCKS)
++
++################################################################################
++#
++# Following are lists of FD Region layout which correspond to the locations of different
++# images within the flash device.
++#
++# Regions must be defined in ascending order and may not overlap.
++#
++# A Layout Region start with a eight digit hex offset (leading "0x" required) followed by
++# the pipe "|" character, followed by the size of the region, also in hex with the leading
++# "0x" characters. Like:
++# Offset|Size
++# PcdOffsetCName|PcdSizeCName
++# RegionType <FV, DATA, or FILE>
++#
++################################################################################
++
++0x00000000|$(FD_SIZE)
++gArmTokenSpaceGuid.PcdFvBaseAddress|gArmTokenSpaceGuid.PcdFvSize
++FV = FVMAIN_COMPACT
++
++################################################################################
++#
++# FV Section
++#
++# [FV] section is used to define what components or modules are placed within a flash
++# device file.  This section also defines order the components and modules are positioned
++# within the image.  The [FV] section consists of define statements, set statements and
++# module statements.
++#
++################################################################################
++
++[FV.FvMain]
++FvNameGuid         = CD8D4C84-20AD-4073-8A28-3400FAE05941
++BlockSize          = 0x1000
++NumBlocks          = 0        # This FV gets compressed so make it just big enough
++FvAlignment        = 8        # FV alignment and FV attributes setting.
++ERASE_POLARITY     = 1
++MEMORY_MAPPED      = TRUE
++STICKY_WRITE       = TRUE
++LOCK_CAP           = TRUE
++LOCK_STATUS        = TRUE
++WRITE_DISABLED_CAP = TRUE
++WRITE_ENABLED_CAP  = TRUE
++WRITE_STATUS       = TRUE
++WRITE_LOCK_CAP     = TRUE
++WRITE_LOCK_STATUS  = TRUE
++READ_DISABLED_CAP  = TRUE
++READ_ENABLED_CAP   = TRUE
++READ_STATUS        = TRUE
++READ_LOCK_CAP      = TRUE
++READ_LOCK_STATUS   = TRUE
++
++  !include Include/APRIORI.inc
++  !include Include/DXE.inc
++  !include Include/RAW.inc
++
++  # RAM Manager
++  #INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
++
++  # SmBios
++  INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
++  INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf
++
++  # ACPI
++  #INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
++  #INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
++  #INF RuleOverride = ACPITABLE iceland/AcpiTables.inf
++
++  # IORT DT
++  INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
++
++  # Device Tree
++  INF EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.inf
++  FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
++    SECTION RAW = icelandPkg/FdtBlob/oneplus-iceland.dtb
++    SECTION UI = "DeviceTreeBlob"
++  }
++
++  # UniXNU Boot Manager + DarwinBoot XNU Loader
++  INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
++  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
++  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++  INF DarwinBootPkg/Driver/DarwinBoot.inf
++
++  !include QcomPkg/Extra.fdf.inc
++
++[FV.FVMAIN_COMPACT]
++FvAlignment        = 8
++ERASE_POLARITY     = 1
++MEMORY_MAPPED      = TRUE
++STICKY_WRITE       = TRUE
++LOCK_CAP           = TRUE
++LOCK_STATUS        = TRUE
++WRITE_DISABLED_CAP = TRUE
++WRITE_ENABLED_CAP  = TRUE
++WRITE_STATUS       = TRUE
++WRITE_LOCK_CAP     = TRUE
++WRITE_LOCK_STATUS  = TRUE
++READ_DISABLED_CAP  = TRUE
++READ_ENABLED_CAP   = TRUE
++READ_STATUS        = TRUE
++READ_LOCK_CAP      = TRUE
++READ_LOCK_STATUS   = TRUE
++
++  INF SiliciumPkg/Sec/Sec.inf
++
++  FILE FV_IMAGE = 9E21FD93-9C72-4c15-8C4B-E77F1DB2D792 {
++    SECTION GUIDED EE4E5898-3914-4259-9D6E-DC7BD79403CF PROCESSING_REQUIRED = TRUE {
++      SECTION FV_IMAGE = FVMAIN
++    }
++  }
++
++  !include SiliciumPkg/Common.fdf.inc
+diff --git a/Resources/Configs/iceland.toml b/Resources/Configs/iceland.toml
+index 7a74c48..43e623b 100755
+--- a/Resources/Configs/iceland.toml
++++ b/Resources/Configs/iceland.toml
+@@ -1,4 +1,4 @@
+-﻿#
++#
+ # Boot Shim Configs
+ #
+ [boot_shim]
+diff --git a/build_uefi.py b/build_uefi.py
+index 2d015b4..f6d0d3b 100755
+--- a/build_uefi.py
++++ b/build_uefi.py
+@@ -1,523 +1,563 @@
+-#!/usr/bin/env python3
+-
+-from pathlib import Path
+-from dataclasses import dataclass
+-
+-import os
+-import sys
+-import glob
+-import gzip
+-import shutil
+-import subprocess
+-import coloredlogs
+-import argparse
+-import logging
+-import tomllib
+-
+-#
+-# Logger
+-#
+-logger: logging.Logger
+-
+-#
+-# Default Paths
+-#
+-BOOT_SHIM_PATH        = Path ("BootShim")
+-CONFIG_PATH           = Path ("Conf")
+-BUILD_PATH            = Path ("Build")
+-PLATFORM_PATH         = Path ("Platforms")
+-RESOURCE_CONFIGS_PATH = Path ("Resources/Configs")
+-RESOURCE_DTBS_PATH    = Path ("Resources/DTBs")
+-RESOURCE_PATCHES_PATH = Path ("Resources/MuPatches")
+-RESOURCE_SCRIPTS_PATH = Path ("Resources/Scripts")
+-
+-#
+-# MU Submodule Paths
+-#
+-MU_PATH            = Path ("Common/Mu")
+-MU_OEM_SAMPLE_PATH = Path ("Common/Mu_OEM_Sample")
+-MU_BASECORE_PATH   = Path ("Mu_Basecore")
+-
+-@dataclass
+-class BuildContext:
+-    device:            str
+-    device_model:      int
+-    build_mode:        str
+-    enable_secureboot: bool
+-    cleanup:           bool
+-    update:            bool
+-
+-def setup_logger ():
+-    global logger
+-
+-    # Create Logger
+-    logger = logging.getLogger (sys.argv[0])
+-
+-    # Set Logger Attributes
+-    coloredlogs.install (
+-        level="INFO",
+-        fmt="%(message)s",
+-        level_styles={
+-            "warning": {
+-                "color": "yellow"
+-            },
+-
+-            "error": {
+-                "color": "red",
+-                "bold": True
+-            }
+-        }
+-    )
+-
+-def parse_arguments () -> BuildContext:
+-    # Create Argument Parser
+-    parser = argparse.ArgumentParser (description="Build Project Silicium UEFI for the defined ARM64-Based Device.")
+-
+-    # Add Script Arguments
+-    parser.add_argument ("-d", "--device",            type=str, required=True,                                   help="Defines the Device to Build.")
+-    parser.add_argument ("-m", "--model",             type=int, default=0,                                       help="Defines the Release Type of the Build.")
+-    parser.add_argument ("-r", "--release",           type=str, default="RELEASE", choices=["RELEASE", "DEBUG"], help="Defines the Model Type of the Selected Target Device.")
+-    parser.add_argument ("-s", "--enable-secureboot", action="store_true",                                       help="Enables Secure Boot.")
+-    parser.add_argument ("-c", "--clean",             action="store_true",                                       help="Removes Old Build Files and Starts a Clean Build.")
+-    parser.add_argument ("-u", "--update",            action="store_true",                                       help="Updates your Local Repo before Building.")
+-
+-    # Parse Script Arguments
+-    args = parser.parse_args ()
+-
+-    # Return Class
+-    return BuildContext (
+-        device            = args.device,
+-        device_model      = args.model,
+-        build_mode        = args.release,
+-        enable_secureboot = args.enable_secureboot,
+-        cleanup           = args.clean,
+-        update            = args.update
+-    )
+-
+-def get_device_package_path (device: str) -> Path | None:
+-    # Set Device Package Name
+-    package_name = f"{device}Pkg"
+-
+-    # Set Search Pattern
+-    search_patterns = [f"*/{package_name}", f"*/*/{package_name}"]
+-
+-    # Find Device Package Folder
+-    matches = (
+-        match
+-        for pattern in search_patterns
+-        for match in PLATFORM_PATH.glob (pattern)
+-        if match.is_dir ()
+-    )
+-
+-    # Return First Match
+-    return next (matches, None)
+-
+-def parse_device_config (device: str) -> dict | None:
+-    # Set Device Config Path
+-    config_path = RESOURCE_CONFIGS_PATH / f"{device}.toml"
+-
+-    # Verify Path Type
+-    if not config_path.is_file ():
+-        return None
+-
+-    # Open Device Config File
+-    with open (config_path, "rb") as file:
+-        return tomllib.load (file)
+-
+-def cleanup_old_build (device: str, device_model: int, cleanup: bool):
+-    # Delete Device Build File
+-    if cleanup:
+-        shutil.rmtree (BUILD_PATH / f"{device}Pkg", ignore_errors=True)
+-
+-    # Set Old Build Files
+-    old_build_files = [
+-        BOOT_SHIM_PATH / "BootShim.elf",
+-        BOOT_SHIM_PATH / "BootShim.bin",
+-        BUILD_PATH / f"{device}Pkg" / f"{device}-kernel",
+-        Path (f"Mu-{device}-{device_model}.img"),
+-        Path (f"Mu-{device}-{device_model}.bin"),
+-        Path (f"Mu-{device}.img"),
+-        Path (f"Mu-{device}.bin")
+-    ]
+-
+-    # Delete Old Build Files
+-    for old_build_file in old_build_files:
+-        old_build_file.unlink (missing_ok=True)
+-
+-def handle_git_patch (submodule_path: Path, patch_name: str, remove: bool) -> bool:
+-    # Set Patch Path
+-    patch_path = RESOURCE_PATCHES_PATH / patch_name
+-
+-    # Verify Patch Existence
+-    if not patch_path.is_file ():
+-        return False
+-
+-    # Get Absolute Patch Path
+-    absolute_patch_path = str (patch_path.resolve ())
+-
+-    # Set Git Command
+-    cmd = [
+-        "git",
+-        "apply",
+-        absolute_patch_path
+-    ]
+-
+-    # Append Undo Flag
+-    if remove:
+-        cmd.append ("-R")
+-
+-    # Apply/Undo Path
+-    return subprocess.run (cmd, cwd=submodule_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+-
+-def update_local_repo () -> bool:
+-    # Pull Latest Changes
+-    if not subprocess.run (["git", "pull"]).returncode == 0:
+-        return False
+-
+-    # Update Submodules
+-    if not subprocess.run (["git", "submodule", "update"]).returncode == 0:
+-        return False
+-
+-    return True
+-
+-def compile_boot_shim (boot_shim_config: dict, fd_config: dict) -> bool:
+-    # Get FD Details
+-    fd_base = hex (fd_config.get ("base"))
+-    fd_size = hex (fd_config.get ("size"))
+-
+-    # Get Kernel Header Flag
+-    requires_kernel_header = boot_shim_config.get ("requires_kernel_header", False)
+-
+-    # Set Compile Command
+-    cmd = [
+-        "make",
+-        f"REQUIRES_KERNEL_HEADER={int (requires_kernel_header)}",
+-        f"FD_BASE={fd_base}",
+-        f"FD_SIZE={fd_size}"
+-    ]
+-
+-    # Compile Boot Shim
+-    return subprocess.run (cmd, cwd=BOOT_SHIM_PATH).returncode == 0
+-
+-def prepare_uefi_environment (script_path: Path, build_mode: str, update: bool) -> bool:
+-    # Skip UEFI Env Setup
+-    if not update and os.path.isdir (BUILD_PATH):
+-        return True
+-
+-    # Go thru each Environment Action
+-    for action in ["--setup", "--update"]:
+-        # Exeucute Environment Action
+-        result = subprocess.run ([sys.executable, str (script_path), action, "-t", build_mode])
+-        if result.returncode != 0:
+-            return False
+-
+-    return True
+-
+-def compile_uefi (ctx: BuildContext, fd_config: dict, script_path: Path) -> bool:
+-    # Get FD Details
+-    fd_base   = hex (fd_config.get ("base"))
+-    fd_size   = hex (fd_config.get ("size"))
+-    fd_blocks = hex (fd_config.get ("blocks"))
+-
+-    # Set Compile Command
+-    cmd = [
+-        sys.executable,
+-        str (script_path),
+-        f"TARGET={ctx.build_mode}",
+-        f"ENABLE_SECUREBOOT={int (ctx.enable_secureboot)}",
+-        f"FD_BASE={fd_base}",
+-        f"FD_SIZE={fd_size}",
+-        f"FD_BLOCKS={fd_blocks}",
+-        f"DEVICE_MODEL={ctx.device_model}"
+-    ]
+-
+-    # Compile UEFI
+-    return subprocess.run (cmd).returncode == 0
+-
+-def create_android_boot_img (ctx: BuildContext, image_kernel_config: dict, image_config: dict, append_boot_shim: bool, add_output_suffix: bool) -> bool:
+-    # Set Base Paths
+-    device_pkg_path = BUILD_PATH         / f"{ctx.device}Pkg"
+-    fv_path         = device_pkg_path    / f"{ctx.build_mode}_CLANGPDB" / "FV"
+-
+-    # Set File Paths
+-    android_kernel  = device_pkg_path    / f"{ctx.device}-kernel"
+-    device_dtb      = RESOURCE_DTBS_PATH / f"{ctx.device}.dtb"
+-    uefi_fd         = fv_path            / "SILICIUM_UEFI.fd"
+-    uefi_fd_gz      = fv_path            / "SILICIUM_UEFI.fd.gz"
+-
+-    # Check Boot Shim Flag
+-    if append_boot_shim:
+-        # Set Boot Shim Paths
+-        boot_shim_payload = BOOT_SHIM_PATH / "BootShim.bin"
+-        boot_shim_fd      = fv_path        / "SILICIUM_UEFI.fd-bootshim"
+-        boot_shim_fd_gz   = fv_path        / "SILICIUM_UEFI.fd-bootshim.gz"
+-
+-        try:
+-            # Read File Content
+-            combined_data = boot_shim_payload.read_bytes () + uefi_fd.read_bytes ()
+-
+-            # Write Combined File Content
+-            boot_shim_fd.write_bytes (combined_data)
+-        except Exception as e:
+-            logger.error ("Failed to Append Boot Shim Payload to UEFI FD File!")
+-            logger.error (e)
+-            return False
+-
+-        # Update UEFI FD Paths
+-        uefi_fd    = boot_shim_fd
+-        uefi_fd_gz = boot_shim_fd_gz
+-
+-    # Get Kernel Compression Type
+-    kernel_compression = image_kernel_config.get ("kernel_compression")
+-    if kernel_compression is None:
+-        logger.error ("No Kernel Compression is Specified!")
+-        return False
+-
+-    # Check Kernel Compression Type
+-    match kernel_compression:
+-        # Use GZIP Compression
+-        case "gzip":
+-            try:
+-                # Compress UEFI FD File
+-                with gzip.open (uefi_fd_gz, 'wb') as compressed_fd_file:
+-                    compressed_fd_file.write (uefi_fd.read_bytes ())
+-            except Exception as e:
+-                logger.error ("Failed to Compress UEFI FD File!")
+-                logger.error (e)
+-                return False
+-
+-        # Use No Compression
+-        case "none":
+-            pass
+-
+-        case _:
+-            logger.error (f"Unknown Kernel Compression Type = \"{kernel_compression}\"!")
+-            return False
+-
+-    # Update UEFI FD Path
+-    uefi_fd = uefi_fd if kernel_compression == "none" else uefi_fd_gz
+-
+-    # Check DTB Append Flag
+-    if image_kernel_config.get ("append_dtb"):
+-        # Verify DTB Path
+-        if not device_dtb.is_file ():
+-            logger.error (f"The Device DTB is Missing in \"{RESOURCE_DTBS_PATH}\"!")
+-            return False
+-
+-        # Append DTB
+-        try:
+-            android_kernel.write_bytes (uefi_fd.read_bytes () + device_dtb.read_bytes ())
+-        except Exception as e:
+-            logger.error ("Failed to Append Android DTB!")
+-            logger.error (e)
+-            return False
+-    else:
+-        # Copy UEFI FD File
+-        shutil.copy (uefi_fd, android_kernel)
+-
+-    # Set "mkbootimg.py" Script Path
+-    mkbootimg = RESOURCE_SCRIPTS_PATH / "mkbootimg.py"
+-    if not mkbootimg.is_file ():
+-        logger.error (f"The \"mkbootimg.py\" Script is Missing in \"{RESOURCE_SCRIPTS_PATH}\"!")
+-        return False
+-
+-    # Set Output File Name
+-    output_file_name = f"Mu-{ctx.device}-{ctx.device_model}.img" if add_output_suffix else f"Mu-{ctx.device}.img"
+-
+-    # Set Base mkbootimg Command
+-    cmd = [
+-        sys.executable, str (mkbootimg),
+-        "--kernel",     str (android_kernel),
+-        "--ramdisk",    "Resources/ramdisk",
+-        "-o",           output_file_name
+-    ]
+-
+-    # mkbootimg Argument Map
+-    argument_map = {
+-        "base":           "--base",
+-        "cmdline":        "--cmdline",
+-        "dtb":            "--dtb",
+-        "dtb_offset":     "--dtb_offset",
+-        "header_version": "--header_version",
+-        "kernel_offset":  "--kernel_offset",
+-        "os_patch_level": "--os_patch_level",
+-        "os_version":     "--os_version",
+-        "ramdisk_offset": "--ramdisk_offset",
+-        "second_offset":  "--second_offset",
+-        "tags_offset":    "--tags_offset"
+-    }
+-
+-    # Go thru each Argument
+-    for key, option in argument_map.items ():
+-        # Get Argument Value
+-        value = image_config.get (key)
+-
+-        # Append Argument Value
+-        if value:
+-            cmd.append (option)
+-            cmd.append (str (value))
+-
+-    # Execute mkbootimg Command
+-    return subprocess.run (cmd).returncode == 0
+-
+-def create_payload_file (ctx: BuildContext, payload_config: dict, append_boot_shim: bool, add_output_suffix: bool) -> bool:
+-    # Set Output File Name
+-    output_file_name = f"Mu-{ctx.device}-{ctx.device_model}.bin" if add_output_suffix else f"Mu-{ctx.device}.bin"
+-
+-    # Set Base Paths
+-    device_pkg_path = BUILD_PATH      / f"{ctx.device}Pkg"
+-    fv_path         = device_pkg_path / f"{ctx.build_mode}_CLANGPDB" / "FV"
+-
+-    # Set File Paths
+-    uefi_fd         = fv_path         / "SILICIUM_UEFI.fd"
+-    output_file     = Path.cwd ()     / output_file_name
+-
+-    # Get Payload Type
+-    payload_type = payload_config.get ("type")
+-    if payload_type is None:
+-        logger.error ("No Payload Type was Specified! Please Check your Config File.")
+-        return False
+-
+-    # Check Payload Type
+-    match payload_type:
+-        case "raw":
+-            if append_boot_shim:
+-                # Set Boot Shim Payload Path
+-                boot_shim_payload = BOOT_SHIM_PATH / "BootShim.bin"
+-
+-                # Append Boot Shim
+-                output_file.write_bytes (boot_shim_payload.read_bytes () + uefi_fd.read_bytes ())
+-            else:
+-                # Write Output File
+-                output_file.write_bytes (uefi_fd.read_bytes ())
+-
+-        case _:
+-            logger.error (f"Unknown Payload Type = \"{payload_type}\"!")
+-            return False
+-
+-    return True
+-
+-def create_output_image (ctx: BuildContext, config_data: dict, append_boot_shim: bool) -> bool:
+-    # Set Suffix Flag
+-    add_output_suffix = add_output_suffix = "status" in config_data and "model_count" in config_data["status"]
+-
+-    # Check Output Type
+-    match config_data:
+-        case {"boot_image": image_config}:
+-            # Get Image Kernel Configs
+-            image_kernel_config = config_data.get ("boot_image_kernel")
+-            if image_kernel_config is None:
+-                logger.error ("The Boot Image Kernel Config is Missing! Please Check your Config File.")
+-                return False
+-
+-            # Create Android Boot Image
+-            return create_android_boot_img (ctx, image_kernel_config, image_config, append_boot_shim, add_output_suffix)
+-
+-        case {"payload": payload_config}:
+-            # Create Payload File
+-            return create_payload_file (ctx, payload_config, append_boot_shim, add_output_suffix)
+-
+-        case _:
+-            logger.warning ("No Output Format was Specified, Skipping Output Creation.")
+-
+-    return True
+-
+-def main ():
+-    # Setup Logger
+-    setup_logger ()
+-
+-    # Parse Script Arguments
+-    ctx = parse_arguments ()
+-
+-    # Get Device Package Path
+-    device_package_path = get_device_package_path (ctx.device)
+-    if device_package_path is None:
+-        logger.error (f"There are no Build Files for \"{ctx.device}\"!")
+-        sys.exit (1)
+-
+-    # Parse Device Config File
+-    config_data = parse_device_config (ctx.device)
+-    if config_data is None:
+-        logger.error (f"There is no Config File in \"{RESOURCE_CONFIGS_PATH}\" for \"{ctx.device}\"!")
+-        sys.exit (1)
+-
+-    # Get Device Status Config
+-    device_status = config_data.get ("status")
+-
+-    # Check Device Model Argument
+-    if device_status is not None:
+-        # Get Number of Models
+-        device_model_count = device_status.get ("model_count")
+-        if device_model_count is None:
+-            logger.error ("The Model Count is Missing! Please Check your Config File.")
+-            sys.exit (1)
+-
+-        # Verify Device Model Argument
+-        if ctx.device_model >= device_model_count:
+-            logger.error (f"\"{ctx.device}\" doesn't have a Model for the Specified Model Number \"{ctx.device_model}\"!")
+-            sys.exit (1)
+-
+-    # Get FD Config
+-    fd_config = config_data.get ("uefi_fd")
+-    if fd_config is None:
+-        logger.error ("The FD Config is Missing! Please Check your Config File.")
+-        sys.exit (1)
+-
+-    # Get FD Details
+-    fd_base = fd_config.get ("base")
+-    fd_size = fd_config.get ("size")
+-
+-    # Verify FD Details
+-    if fd_base is None or fd_size is None:
+-        logger.error ("The FD Config is Faulty! Please Check your Config File.")
+-        sys.exit (1)
+-
+-    # Append FD Block Size
+-    fd_config["blocks"] = fd_config["size"] // 4096
+-
+-    # Set Device Script Path
+-    device_script_path = device_package_path / "DeviceBuild.py"
+-    if not device_script_path.is_file ():
+-        logger.error (f"The Device Build Script isn't Present in \"{device_package_path}\"!")
+-        sys.exit (1)
+-
+-    # Delete Old Build Files
+-    cleanup_old_build (ctx.device, ctx.device_model, ctx.cleanup)
+-
+-    # Remove Mu_Basecore Patches
+-    for patch_name in ["AsmMacroLib.patch", "Auth-Service.patch", "Boot-Manager.patch", "Timer.patch", "Usb-Bus.patch"]:
+-        handle_git_patch (MU_BASECORE_PATH, patch_name, True)
+-
+-    # Update Local Repo
+-    if ctx.update:
+-        if not update_local_repo ():
+-            sys.exit (1)
+-
+-    # Set Boot Shim Compile Flag
+-    boot_shim_present = "boot_shim" in config_data
+-
+-    # Compile Boot Shim
+-    if boot_shim_present:
+-        if not compile_boot_shim (config_data.get ("boot_shim"), config_data.get ("uefi_fd")):
+-            sys.exit (1)
+-
+-    # Prepare UEFI Environment
+-    if not prepare_uefi_environment (device_script_path, ctx.build_mode, ctx.update):
+-        sys.exit (1)
+-
+-    # Apply Mu_Basecore Patches
+-    for patch_name in ["AsmMacroLib.patch", "Auth-Service.patch", "Boot-Manager.patch", "Timer.patch", "Usb-Bus.patch"]:
+-        if not handle_git_patch (MU_BASECORE_PATH, patch_name, False):
+-            logger.error (f"Failed to Apply \"{patch_name}\" Git Patch!")
+-            sys.exit (1)
+-
+-    # Compile Device UEFI
+-    if not compile_uefi (ctx, fd_config, device_script_path):
+-        sys.exit (1)
+-
+-    # Create Output Image
+-    if not create_output_image (ctx, config_data, boot_shim_present):
+-        sys.exit (1)
+-
+-if __name__ == "__main__":
+-    main ()
++#!/usr/bin/env python3
++
++from pathlib import Path
++from dataclasses import dataclass
++
++import os
++import sys
++import glob
++import gzip
++import shutil
++import subprocess
++import coloredlogs
++import argparse
++import logging
++import tomllib
++
++#
++# Logger
++#
++logger: logging.Logger
++
++#
++# Default Paths
++#
++BOOT_SHIM_PATH        = Path ("BootShim")
++CONFIG_PATH           = Path ("Conf")
++BUILD_PATH            = Path ("Build")
++PLATFORM_PATH         = Path ("Platforms")
++RESOURCE_CONFIGS_PATH = Path ("Resources/Configs")
++RESOURCE_DTBS_PATH    = Path ("Resources/DTBs")
++RESOURCE_PATCHES_PATH = Path ("Resources/MuPatches")
++RESOURCE_SCRIPTS_PATH = Path ("Resources/Scripts")
++
++#
++# MU Submodule Paths
++#
++MU_PATH            = Path ("Common/Mu")
++MU_OEM_SAMPLE_PATH = Path ("Common/Mu_OEM_Sample")
++MU_BASECORE_PATH   = Path ("Mu_Basecore")
++
++@dataclass
++class BuildContext:
++    device:            str
++    device_model:      int
++    build_mode:        str
++    enable_secureboot: bool
++    cleanup:           bool
++    update:            bool
++
++def setup_logger ():
++    global logger
++
++    # Create Logger
++    logger = logging.getLogger (sys.argv[0])
++
++    # Set Logger Attributes
++    coloredlogs.install (
++        level="INFO",
++        fmt="%(message)s",
++        level_styles={
++            "warning": {
++                "color": "yellow"
++            },
++
++            "error": {
++                "color": "red",
++                "bold": True
++            }
++        }
++    )
++
++def parse_arguments () -> BuildContext:
++    # Create Argument Parser
++    parser = argparse.ArgumentParser (description="Build Project Silicium UEFI for the defined ARM64-Based Device.")
++
++    # Add Script Arguments
++    parser.add_argument ("-d", "--device",            type=str, required=True,                                   help="Defines the Device to Build.")
++    parser.add_argument ("-m", "--model",             type=int, default=0,                                       help="Defines the Release Type of the Build.")
++    parser.add_argument ("-r", "--release",           type=str, default="RELEASE", choices=["RELEASE", "DEBUG"], help="Defines the Model Type of the Selected Target Device.")
++    parser.add_argument ("-s", "--enable-secureboot", action="store_true",                                       help="Enables Secure Boot.")
++    parser.add_argument ("-c", "--clean",             action="store_true",                                       help="Removes Old Build Files and Starts a Clean Build.")
++    parser.add_argument ("-u", "--update",            action="store_true",                                       help="Updates your Local Repo before Building.")
++
++    # Parse Script Arguments
++    args = parser.parse_args ()
++
++    # Return Class
++    return BuildContext (
++        device            = args.device,
++        device_model      = args.model,
++        build_mode        = args.release,
++        enable_secureboot = args.enable_secureboot,
++        cleanup           = args.clean,
++        update            = args.update
++    )
++
++def get_device_package_path (device: str) -> Path | None:
++    # Set Device Package Name
++    package_name = f"{device}Pkg"
++
++    # Set Search Pattern
++    search_patterns = [f"*/{package_name}", f"*/*/{package_name}"]
++
++    # Find Device Package Folder
++    matches = (
++        match
++        for pattern in search_patterns
++        for match in PLATFORM_PATH.glob (pattern)
++        if match.is_dir ()
++    )
++
++    # Return First Match
++    return next (matches, None)
++
++def parse_device_config (device: str) -> dict | None:
++    # Set Device Config Path
++    config_path = RESOURCE_CONFIGS_PATH / f"{device}.toml"
++
++    # Verify Path Type
++    if not config_path.is_file ():
++        return None
++
++    # Open Device Config File
++    with open (config_path, "rb") as file:
++        return tomllib.load (file)
++
++def cleanup_old_build (device: str, device_model: int, cleanup: bool):
++    # Delete Device Build File
++    if cleanup:
++        shutil.rmtree (BUILD_PATH / f"{device}Pkg", ignore_errors=True)
++
++    # Set Old Build Files
++    old_build_files = [
++        BOOT_SHIM_PATH / "BootShim.elf",
++        BOOT_SHIM_PATH / "BootShim.bin",
++        BUILD_PATH / f"{device}Pkg" / f"{device}-kernel",
++        Path (f"Mu-{device}-{device_model}.img"),
++        Path (f"Mu-{device}-{device_model}.bin"),
++        Path (f"Mu-{device}.img"),
++        Path (f"Mu-{device}.bin")
++    ]
++
++    # Delete Old Build Files
++    for old_build_file in old_build_files:
++        old_build_file.unlink (missing_ok=True)
++
++def handle_git_patch (submodule_path: Path, patch_name: str, remove: bool) -> bool:
++    """Apply or revert a MuPatches patch using GNU patch.
++
++    NOTE: `git apply` silently no-ops on Mu_Basecore because that directory is
++    untracked in the outer repository: it exits 0 while skipping every hunk.
++    GNU `patch` does not care about git tracking, and the output is inspected
++    below so a silent skip can never be mistaken for success again.
++    """
++    # Set Patch Path
++    patch_path = RESOURCE_PATCHES_PATH / patch_name
++
++    # Verify Patch Existence
++    if not patch_path.is_file ():
++        return False
++
++    # Set GNU patch Command
++    cmd = [
++        "patch",
++        "-p1",
++        "--forward",
++        "--batch",
++        "--no-backup-if-mismatch",
++        "-i",
++        str (patch_path.resolve ())
++    ]
++
++    # Append Undo Flag
++    if remove:
++        cmd.append ("-R")
++
++    # Dry-run first so an already-satisfied state is not reported as an error
++    dry_cmd = list (cmd) + ["--dry-run"]
++    dry = subprocess.run (dry_cmd, cwd=submodule_path, stdout=subprocess.PIPE,
++                          stderr=subprocess.STDOUT, text=True)
++    if dry.returncode != 0:
++        # Cannot apply in the requested direction.  That is only acceptable when
++        # the patch is already in the target state, which is what we want anyway.
++        logger.info (f"\"{patch_name}\" already in the requested state, skipping")
++        return True
++
++    # Apply/Undo Patch
++    result = subprocess.run (cmd, cwd=submodule_path, stdout=subprocess.PIPE,
++                             stderr=subprocess.STDOUT, text=True)
++    output = result.stdout or ""
++
++    # `patch` exits 0 even when it skips a hunk, so inspect the output too
++    if result.returncode != 0:
++        logger.error (f"patch failed for \"{patch_name}\" (rc={result.returncode})")
++        logger.error (output.strip ())
++        return False
++    if "Skipped patch" in output or "previously applied" in output:
++        logger.error (f"patch did not really apply: \"{patch_name}\"")
++        logger.error (output.strip ())
++        return False
++
++    return True
++
++def update_local_repo () -> bool:
++    # Pull Latest Changes
++    if not subprocess.run (["git", "pull"]).returncode == 0:
++        return False
++
++    # Update Submodules
++    if not subprocess.run (["git", "submodule", "update"]).returncode == 0:
++        return False
++
++    return True
++
++def compile_boot_shim (boot_shim_config: dict, fd_config: dict) -> bool:
++    # Get FD Details
++    fd_base = hex (fd_config.get ("base"))
++    fd_size = hex (fd_config.get ("size"))
++
++    # Get Kernel Header Flag
++    requires_kernel_header = boot_shim_config.get ("requires_kernel_header", False)
++
++    # Set Compile Command
++    cmd = [
++        "make",
++        f"REQUIRES_KERNEL_HEADER={int (requires_kernel_header)}",
++        f"FD_BASE={fd_base}",
++        f"FD_SIZE={fd_size}"
++    ]
++
++    # Compile Boot Shim
++    return subprocess.run (cmd, cwd=BOOT_SHIM_PATH).returncode == 0
++
++def prepare_uefi_environment (script_path: Path, build_mode: str, update: bool) -> bool:
++    # Skip UEFI Env Setup
++    if not update and os.path.isdir (BUILD_PATH):
++        return True
++
++    # Go thru each Environment Action
++    for action in ["--setup", "--update"]:
++        # Exeucute Environment Action
++        result = subprocess.run ([sys.executable, str (script_path), action, "-t", build_mode])
++        if result.returncode != 0:
++            return False
++
++    return True
++
++def compile_uefi (ctx: BuildContext, fd_config: dict, script_path: Path) -> bool:
++    # Get FD Details
++    fd_base   = hex (fd_config.get ("base"))
++    fd_size   = hex (fd_config.get ("size"))
++    fd_blocks = hex (fd_config.get ("blocks"))
++
++    # Set Compile Command
++    cmd = [
++        sys.executable,
++        str (script_path),
++        f"TARGET={ctx.build_mode}",
++        f"ENABLE_SECUREBOOT={int (ctx.enable_secureboot)}",
++        f"FD_BASE={fd_base}",
++        f"FD_SIZE={fd_size}",
++        f"FD_BLOCKS={fd_blocks}",
++        f"DEVICE_MODEL={ctx.device_model}"
++    ]
++
++    # Compile UEFI
++    return subprocess.run (cmd).returncode == 0
++
++def create_android_boot_img (ctx: BuildContext, image_kernel_config: dict, image_config: dict, append_boot_shim: bool, add_output_suffix: bool) -> bool:
++    # Set Base Paths
++    device_pkg_path = BUILD_PATH         / f"{ctx.device}Pkg"
++    fv_path         = device_pkg_path    / f"{ctx.build_mode}_CLANGPDB" / "FV"
++
++    # Set File Paths
++    android_kernel  = device_pkg_path    / f"{ctx.device}-kernel"
++    device_dtb      = RESOURCE_DTBS_PATH / f"{ctx.device}.dtb"
++    uefi_fd         = fv_path            / "SILICIUM_UEFI.fd"
++    uefi_fd_gz      = fv_path            / "SILICIUM_UEFI.fd.gz"
++
++    # Check Boot Shim Flag
++    if append_boot_shim:
++        # Set Boot Shim Paths
++        boot_shim_payload = BOOT_SHIM_PATH / "BootShim.bin"
++        boot_shim_fd      = fv_path        / "SILICIUM_UEFI.fd-bootshim"
++        boot_shim_fd_gz   = fv_path        / "SILICIUM_UEFI.fd-bootshim.gz"
++
++        try:
++            # Read File Content
++            combined_data = boot_shim_payload.read_bytes () + uefi_fd.read_bytes ()
++
++            # Write Combined File Content
++            boot_shim_fd.write_bytes (combined_data)
++        except Exception as e:
++            logger.error ("Failed to Append Boot Shim Payload to UEFI FD File!")
++            logger.error (e)
++            return False
++
++        # Update UEFI FD Paths
++        uefi_fd    = boot_shim_fd
++        uefi_fd_gz = boot_shim_fd_gz
++
++    # Get Kernel Compression Type
++    kernel_compression = image_kernel_config.get ("kernel_compression")
++    if kernel_compression is None:
++        logger.error ("No Kernel Compression is Specified!")
++        return False
++
++    # Check Kernel Compression Type
++    match kernel_compression:
++        # Use GZIP Compression
++        case "gzip":
++            try:
++                # Compress UEFI FD File
++                with gzip.open (uefi_fd_gz, 'wb') as compressed_fd_file:
++                    compressed_fd_file.write (uefi_fd.read_bytes ())
++            except Exception as e:
++                logger.error ("Failed to Compress UEFI FD File!")
++                logger.error (e)
++                return False
++
++        # Use No Compression
++        case "none":
++            pass
++
++        case _:
++            logger.error (f"Unknown Kernel Compression Type = \"{kernel_compression}\"!")
++            return False
++
++    # Update UEFI FD Path
++    uefi_fd = uefi_fd if kernel_compression == "none" else uefi_fd_gz
++
++    # Check DTB Append Flag
++    if image_kernel_config.get ("append_dtb"):
++        # Verify DTB Path
++        if not device_dtb.is_file ():
++            logger.error (f"The Device DTB is Missing in \"{RESOURCE_DTBS_PATH}\"!")
++            return False
++
++        # Append DTB
++        try:
++            android_kernel.write_bytes (uefi_fd.read_bytes () + device_dtb.read_bytes ())
++        except Exception as e:
++            logger.error ("Failed to Append Android DTB!")
++            logger.error (e)
++            return False
++    else:
++        # Copy UEFI FD File
++        shutil.copy (uefi_fd, android_kernel)
++
++    # Set "mkbootimg.py" Script Path
++    mkbootimg = RESOURCE_SCRIPTS_PATH / "mkbootimg.py"
++    if not mkbootimg.is_file ():
++        logger.error (f"The \"mkbootimg.py\" Script is Missing in \"{RESOURCE_SCRIPTS_PATH}\"!")
++        return False
++
++    # Set Output File Name
++    output_file_name = f"Mu-{ctx.device}-{ctx.device_model}.img" if add_output_suffix else f"Mu-{ctx.device}.img"
++
++    # Set Base mkbootimg Command
++    cmd = [
++        sys.executable, str (mkbootimg),
++        "--kernel",     str (android_kernel),
++        "--ramdisk",    "Resources/ramdisk",
++        "-o",           output_file_name
++    ]
++
++    # mkbootimg Argument Map
++    argument_map = {
++        "base":           "--base",
++        "cmdline":        "--cmdline",
++        "dtb":            "--dtb",
++        "dtb_offset":     "--dtb_offset",
++        "header_version": "--header_version",
++        "kernel_offset":  "--kernel_offset",
++        "os_patch_level": "--os_patch_level",
++        "os_version":     "--os_version",
++        "ramdisk_offset": "--ramdisk_offset",
++        "second_offset":  "--second_offset",
++        "tags_offset":    "--tags_offset"
++    }
++
++    # Go thru each Argument
++    for key, option in argument_map.items ():
++        # Get Argument Value
++        value = image_config.get (key)
++
++        # Append Argument Value
++        if value:
++            cmd.append (option)
++            cmd.append (str (value))
++
++    # Execute mkbootimg Command
++    return subprocess.run (cmd).returncode == 0
++
++def create_payload_file (ctx: BuildContext, payload_config: dict, append_boot_shim: bool, add_output_suffix: bool) -> bool:
++    # Set Output File Name
++    output_file_name = f"Mu-{ctx.device}-{ctx.device_model}.bin" if add_output_suffix else f"Mu-{ctx.device}.bin"
++
++    # Set Base Paths
++    device_pkg_path = BUILD_PATH      / f"{ctx.device}Pkg"
++    fv_path         = device_pkg_path / f"{ctx.build_mode}_CLANGPDB" / "FV"
++
++    # Set File Paths
++    uefi_fd         = fv_path         / "SILICIUM_UEFI.fd"
++    output_file     = Path.cwd ()     / output_file_name
++
++    # Get Payload Type
++    payload_type = payload_config.get ("type")
++    if payload_type is None:
++        logger.error ("No Payload Type was Specified! Please Check your Config File.")
++        return False
++
++    # Check Payload Type
++    match payload_type:
++        case "raw":
++            if append_boot_shim:
++                # Set Boot Shim Payload Path
++                boot_shim_payload = BOOT_SHIM_PATH / "BootShim.bin"
++
++                # Append Boot Shim
++                output_file.write_bytes (boot_shim_payload.read_bytes () + uefi_fd.read_bytes ())
++            else:
++                # Write Output File
++                output_file.write_bytes (uefi_fd.read_bytes ())
++
++        case _:
++            logger.error (f"Unknown Payload Type = \"{payload_type}\"!")
++            return False
++
++    return True
++
++def create_output_image (ctx: BuildContext, config_data: dict, append_boot_shim: bool) -> bool:
++    # Set Suffix Flag
++    add_output_suffix = add_output_suffix = "status" in config_data and "model_count" in config_data["status"]
++
++    # Check Output Type
++    match config_data:
++        case {"boot_image": image_config}:
++            # Get Image Kernel Configs
++            image_kernel_config = config_data.get ("boot_image_kernel")
++            if image_kernel_config is None:
++                logger.error ("The Boot Image Kernel Config is Missing! Please Check your Config File.")
++                return False
++
++            # Create Android Boot Image
++            return create_android_boot_img (ctx, image_kernel_config, image_config, append_boot_shim, add_output_suffix)
++
++        case {"payload": payload_config}:
++            # Create Payload File
++            return create_payload_file (ctx, payload_config, append_boot_shim, add_output_suffix)
++
++        case _:
++            logger.warning ("No Output Format was Specified, Skipping Output Creation.")
++
++    return True
++
++def main ():
++    # Setup Logger
++    setup_logger ()
++
++    # Parse Script Arguments
++    ctx = parse_arguments ()
++
++    # Get Device Package Path
++    device_package_path = get_device_package_path (ctx.device)
++    if device_package_path is None:
++        logger.error (f"There are no Build Files for \"{ctx.device}\"!")
++        sys.exit (1)
++
++    # Parse Device Config File
++    config_data = parse_device_config (ctx.device)
++    if config_data is None:
++        logger.error (f"There is no Config File in \"{RESOURCE_CONFIGS_PATH}\" for \"{ctx.device}\"!")
++        sys.exit (1)
++
++    # Get Device Status Config
++    device_status = config_data.get ("status")
++
++    # Check Device Model Argument
++    if device_status is not None:
++        # Get Number of Models
++        device_model_count = device_status.get ("model_count")
++        if device_model_count is None:
++            logger.error ("The Model Count is Missing! Please Check your Config File.")
++            sys.exit (1)
++
++        # Verify Device Model Argument
++        if ctx.device_model >= device_model_count:
++            logger.error (f"\"{ctx.device}\" doesn't have a Model for the Specified Model Number \"{ctx.device_model}\"!")
++            sys.exit (1)
++
++    # Get FD Config
++    fd_config = config_data.get ("uefi_fd")
++    if fd_config is None:
++        logger.error ("The FD Config is Missing! Please Check your Config File.")
++        sys.exit (1)
++
++    # Get FD Details
++    fd_base = fd_config.get ("base")
++    fd_size = fd_config.get ("size")
++
++    # Verify FD Details
++    if fd_base is None or fd_size is None:
++        logger.error ("The FD Config is Faulty! Please Check your Config File.")
++        sys.exit (1)
++
++    # Append FD Block Size
++    fd_config["blocks"] = fd_config["size"] // 4096
++
++    # Set Device Script Path
++    device_script_path = device_package_path / "DeviceBuild.py"
++    if not device_script_path.is_file ():
++        logger.error (f"The Device Build Script isn't Present in \"{device_package_path}\"!")
++        sys.exit (1)
++
++    # Delete Old Build Files
++    cleanup_old_build (ctx.device, ctx.device_model, ctx.cleanup)
++
++    # Remove Mu_Basecore Patches
++    for patch_name in ["Auth-Service.patch", "Boot-Manager.patch", "Timer.patch", "Usb-Bus.patch"]:
++        handle_git_patch (MU_BASECORE_PATH, patch_name, True)
++
++    # Update Local Repo
++    if ctx.update:
++        if not update_local_repo ():
++            sys.exit (1)
++
++    # Set Boot Shim Compile Flag
++    boot_shim_present = "boot_shim" in config_data
++
++    # Compile Boot Shim
++    if boot_shim_present:
++        if not compile_boot_shim (config_data.get ("boot_shim"), config_data.get ("uefi_fd")):
++            sys.exit (1)
++
++    # Prepare UEFI Environment
++    if not prepare_uefi_environment (device_script_path, ctx.build_mode, ctx.update):
++        sys.exit (1)
++
++    # Apply Mu_Basecore Patches
++    for patch_name in ["Auth-Service.patch", "Boot-Manager.patch", "Timer.patch", "Usb-Bus.patch"]:
++        if not handle_git_patch (MU_BASECORE_PATH, patch_name, False):
++            logger.error (f"Failed to Apply \"{patch_name}\" Git Patch!")
++            sys.exit (1)
++
++    # Compile Device UEFI
++    try:
++        built_ok = compile_uefi (ctx, fd_config, device_script_path)
++    finally:
++        # Always restore Mu_Basecore, even when the build failed, so the tree is
++        # never left patched for the next run.
++        for patch_name in ["Auth-Service.patch", "Boot-Manager.patch", "Timer.patch", "Usb-Bus.patch"]:
++            handle_git_patch (MU_BASECORE_PATH, patch_name, True)
++
++    if not built_ok:
++        sys.exit (1)
++
++    # Create Output Image
++    if not create_output_image (ctx, config_data, boot_shim_present):
++        sys.exit (1)
++
++if __name__ == "__main__":
++    main ()

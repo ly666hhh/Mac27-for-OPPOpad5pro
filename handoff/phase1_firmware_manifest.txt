@@ -1,0 +1,94 @@
+# Phase 1 Backup & Firmware Manifest (OPD2511_17.0.2.300(CN01), slot _a)
+
+## Slot _a Rescue Backups
+   100663296  abfe8564fc5d4bfbfc2403cd2bd16d162a8806e52ea574608055a9493e1f2a78  evidence/slot_a_rescue_backup/boot_a.img
+        2254  429f2dc3d645870b96452264601fb74c9cd307593b7833c4023d2d62cdf495f6  evidence/slot_a_rescue_backup/device_state_a.txt
+     8388608  e0095f8696cfa696e47343263b413ea9a232b3104c06bd4b696da9a1b7da059e  evidence/slot_a_rescue_backup/init_boot_a.img
+      135168  5c8c70e9d78e471f6274187adc8052f878fdf0a06640c47ddb7a2c365579f0c1  evidence/slot_a_rescue_backup/sde_gpt_bak_a.bin
+      131072  37e7c592bec379f1320b642e4a9eef162996a0e02c5bf3e9f799e5f03d4f8be6  evidence/slot_a_rescue_backup/sde_gpt_pri_a.bin
+         869  c56f4846dfa3ad8a7a5dbe83c4c25b08939b6c6c5e922ba5f0478bbe1dab544b  evidence/slot_a_rescue_backup/sde_gpt_slots_a.txt
+
+## Extracted Proprietary Firmware (inputs/)
+### inputs/gpu-fw/
+       31940  e5c3ac2a5e2faf3a240479caf17c4c8d41a33a52786022d2cba0e4de411003a1  inputs/gpu-fw/gen80200_aqe.fw
+      114231  259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c  inputs/gpu-fw/gen80200_gmu.bin
+      123220  cc4d416207c3a3553d5def208c77abcd50d7cf7948a12045247160a6600e65a9  inputs/gpu-fw/gen80200_sqe.fw
+       12088  feefc05b38573f16ee9d862ffbd5c92a4a1a4e0b35baeff120763792ab2f73bb  inputs/gpu-fw/gen80200_zap.mbn
+### inputs/touch-fw/
+      258256  768ffdf8731a3185b4bcca786422f748c235c97d762ca3f92be1d12e3876b20c  inputs/touch-fw/FW_NT36536_HUAXING.img
+### inputs/wifi-fw/
+     2026304  c2b187cfb6da98ad302a0d545bc1e65003ab202d24b3c89b11a1695d8af37d2a  inputs/wifi-fw/Data20.msc
+     7475264  cb2373ac32c747f9289d72bfcc3f40dee0ebf27f637063d8b42014896d072df0  inputs/wifi-fw/amss20.bin
+       61440  2e2069547864f5aa653d4aeeabe45303d9f61dad86d4525d885b950bc6d95080  inputs/wifi-fw/aux_ucode.elf
+       61440  93cdf2b46aaa84252603ac1f1dc5a835682dfc0c3776d32a03f41622a5f561d1  inputs/wifi-fw/aux_ucode20.elf
+      125420  b51db68389a12012d87d00b7173346683a089981c2cd436d46bb005e7ed37b74  inputs/wifi-fw/bdwlan.elf
+      125396  f897715fa3e2ee7f3306d41a5868d7666db17c2532eed04d23d23ab0e0dd1506  inputs/wifi-fw/odm_bdwlan.elf
+       24278  dc58b73a70349b776a9a0eb2a117cd09158b0169f154c4cd0146ffc914520b39  inputs/wifi-fw/odm_regdb.bin
+      290816  79dc5125b8032542270c294e8cc4d95bf10c813d9be8c93081c01ac411fe2556  inputs/wifi-fw/phy_ucode.elf
+      290816  c96d7135b8f7fc66bacb0f6b5214e7cea8cead5028d81652053c1ce3975be60e  inputs/wifi-fw/phy_ucode20.elf
+        6115  d33b9abafeb8d7f088addde91f4f4dd04bc89045a001ec0a7b5a206435157ede  inputs/wifi-fw/qdss_trace_config_v1.cfg
+        6245  4683d8683437a11172723dc5820801aaaf5eb082336875a7664142582cc90cbb  inputs/wifi-fw/qdss_trace_config_v2.cfg
+       24278  5d115d782d89689bd79f9992aafd60ef8f7b079c5f6d59dc24131962debcfe14  inputs/wifi-fw/regdb.bin
+### inputs/bt-fw/
+      288980  d18609dda9532c6d7834f255e78977c3cad627a56eb2424e2a83586f2433af3e  inputs/bt-fw/brhbtfw20.tlv
+       13965  b2fd495b5f3895a05ab68a9c2cc986428d5f0807c565eb49af5efbb6f67396cc  inputs/bt-fw/brhbtnv20.bin
+### inputs/adsp-fw/
+        1748  92c701ee7f381020669f79e6bdac0e3e41630fe1ef80cc1157a7099e2cf66046  inputs/adsp-fw/adsp.b00
+       21120  cfe99cd9db6c81a5fa9729e529f38a7330c929bcc4dcf74cab52c11e5659e7e7  inputs/adsp-fw/adsp.b01
+       39948  385f78134e30fb757272ff2657dd8b29e2d6359294e296f5330998ba27b24a4d  inputs/adsp-fw/adsp.b02
+      131072  303dfb78e059cc311770b5d2ef0b078fe55a40a00af848e2109842b42dd49a6b  inputs/adsp-fw/adsp.b03
+       33352  5330db926b4b10416d30fb2312737964427fab9cf1ef310f497497db69e052e5  inputs/adsp-fw/adsp.b04
+       76040  4455881be4a22dd13742ace2be14782c7a37addfb7e7a11614bbc0977a74aa42  inputs/adsp-fw/adsp.b05
+      950272  429fbbe8286205d6e3de443ff14aa959124894316eca043f8306acfbefe4256c  inputs/adsp-fw/adsp.b06
+         364  3c981564d6149d746f9aaa92477954410bfe05782c30d552419e572e8cca8a63  inputs/adsp-fw/adsp.b07
+        9492  0d95e299927c30e8d001122f471f5872da90e789bce449b7a6ed7778462eeead  inputs/adsp-fw/adsp.b08
+     3271248  10f5a61ad886d3e6bd16b6377096158f8c3b6513851d59b364983a210074ab47  inputs/adsp-fw/adsp.b09
+      262804  26bfb16bd7dd5145454785ec52a9a06da09d8d525440180c616b8c1ab0ebaba2  inputs/adsp-fw/adsp.b10
+        2712  c4102a9dfac4d9d4486376932c0e0adaf2097372d192b1163844ee0ef718018f  inputs/adsp-fw/adsp.b11
+       14368  2cbf8e34c60ab4d10f079bf4f24c302d24a296b51e41e722960f6bb2413d834a  inputs/adsp-fw/adsp.b12
+        3736  402f11e1072bbdc1558064cac006c8d62c155b5bb723dba90d92537c3a244e17  inputs/adsp-fw/adsp.b13
+      279432  3b35c8c40cb6a032f100e0b50028e6bbf8b90006f6afdb9d0563554fa84b6d6c  inputs/adsp-fw/adsp.b14
+      177448  12d3e1ca8591145fe0a290aece677ef60c89f84d6885d88156027ea4fb140e05  inputs/adsp-fw/adsp.b15
+          82  2e46817bfcf466c0730b1fab6d070744be5d85f887f4035b76331ceb726ed4a7  inputs/adsp-fw/adsp.b16
+       81933  e40c43073d40da4fa9e61f0b03a4f1920a2f45ac65759ab0a74304def61a0f41  inputs/adsp-fw/adsp.b17
+       53248  ad47da100d0feab04620ebee56fb9da55f683a5ba4b4178800e6127b5a3ef3aa  inputs/adsp-fw/adsp.b18
+      126976  21e836296e5d5f708fb790c964659b1e8256be494310bb7cdb43617eb99751ed  inputs/adsp-fw/adsp.b19
+     1555576  b43fc385ccd9db57395584fcdb08d79644793f65e7e24e8d32d0921f2e6caefb  inputs/adsp-fw/adsp.b20
+       23244  8bbdc367931b8f0bb28a517278390ed843a51a019d6139655a83b8227c83f61f  inputs/adsp-fw/adsp.b21
+          20  271c5783def587733c57edd67523fd9890a97b12fd2ee0ad4237226454bb6b85  inputs/adsp-fw/adsp.b22
+       41061  a33cd33c74c36909db5587ffd79cb038300a7bc1498ccbcff362b2396e641329  inputs/adsp-fw/adsp.b23
+      921600  8bd36bf67a65c12a98b18df0149442e2391f304efed25d0d9b5157e4abcb616e  inputs/adsp-fw/adsp.b24
+     4728468  eafb9e5b1ac452724b5057fd4ee40b162c12296464eaafc196fdf44c69af9e13  inputs/adsp-fw/adsp.b25
+     5857284  f6b79df153ed4c81cce1db2a982e4c4a1e2d0410483881db5e28700e23a690a4  inputs/adsp-fw/adsp.b26
+       28964  2e1d5c8a7124bc45787323d57cc723653b82efe24f54714613e0280c3df2cf17  inputs/adsp-fw/adsp.b28
+       13520  c31a2616cd26c44e030ac4f4b37d0bab7d5868f3f80ab304a74498d4853f7c16  inputs/adsp-fw/adsp.b29
+       42792  3e389eb22bf0a18e510097384c48c2c1bc0d98b1728e333179c547e1b4c9f022  inputs/adsp-fw/adsp.b30
+      723244  0e34b2885b402b5bd18497db438f4e4b907e64d07acc7c69ca8108960ef2efc4  inputs/adsp-fw/adsp.b31
+      232856  31b024259898b0451c3fedade5bd23293b74abdee1848b250052c2584202ef2a  inputs/adsp-fw/adsp.b32
+      194772  335643c1ee37743b278d257c4c64ace2935edb77c30e6314e3a9b5dc933ed8e0  inputs/adsp-fw/adsp.b33
+      129056  0307c689fff23ef99f24224f7eb50f07ace4f70d8a8cc9cda4217e0b6b0fb2e9  inputs/adsp-fw/adsp.b34
+       19832  c0a47b35dc73bb08e30242cc17f87c70e551d88ea82961c255b4ee39025730e1  inputs/adsp-fw/adsp.b35
+      270280  30e281572ab3baeb0aa1b3d54310e190ecff112b6e8f0f97a000e6565ef30adc  inputs/adsp-fw/adsp.b36
+       94792  eed57e6eb1e1afcfde4c3501ac3cce68c195e480eea3b07c292f9b5bdfa860ce  inputs/adsp-fw/adsp.b37
+      102880  0004bd8f26b5a4ace1667e9dc594715076ad759679da57014b4b301a06b015c2  inputs/adsp-fw/adsp.b38
+       62908  6b60e86e1bce30ecf9476f04a93b3e430e666f82e61f6331ca408c53843bdf6a  inputs/adsp-fw/adsp.b39
+      835584  0ef40e4586b75622e98be38f7008e81a0959a3bd2f14583666bf3b474e2bddb1  inputs/adsp-fw/adsp.b40
+     7464812  9311215fcad831424ebd71bbb5360566b5f20ed16b8ee4ca71e53eb42e81f25d  inputs/adsp-fw/adsp.b41
+     2809864  f03bf8e33c9eb60b1a279658c89857b6e1e4da8fb831acfd1f0e0163a6d58990  inputs/adsp-fw/adsp.b42
+          20  271c5783def587733c57edd67523fd9890a97b12fd2ee0ad4237226454bb6b85  inputs/adsp-fw/adsp.b43
+      129108  d40def5f64307b210ddf8971d514547fa5724562999cca5a3d68a7cdd0ead4a2  inputs/adsp-fw/adsp.b44
+       24744  ac36e7d4283ab3b9789babca17a66511d9edee777c4dd2b31b8798ba7fab5a10  inputs/adsp-fw/adsp.b45
+       35920  304e8bd4a406846137adf83f8a934b32c8fef27da038d8b54eca7314e9544ac7  inputs/adsp-fw/adsp.b46
+      608692  7472871cf62ab3342470c39f161fecc44e2350b9f8a8cc6f9043f8285ff4feb3  inputs/adsp-fw/adsp.b47
+       10696  f9b0f482afacc2df7c3a16a3f91c5ac0130648c2673ee06cd43c6cfe8f55a0dd  inputs/adsp-fw/adsp.b48
+      307308  e4439d7cb839df17f7c697810e4a9c61d146c4d6aeb4404cfea1f9796742aa60  inputs/adsp-fw/adsp.b49
+     7268608  be2b29e30a126813f45b546c2d0fe73352f5e5f14ba86294953743564dbabaf8  inputs/adsp-fw/adsp.b50
+        6296  71f1a032bdc6802887e1cb02448a5ef54bbf3613033d066f164e7fd55237fee0  inputs/adsp-fw/adsp.b52
+        8044  0cb54326b2630b05e6c81b26c0d4c58a5eb13df0f94bb5f9f2fdc9795adec2a0  inputs/adsp-fw/adsp.mdt
+         148  26853ecf35c5817a5c45ef09c610edaeba9c28d2e36cf9a5e547cc934ae48b60  inputs/adsp-fw/adsp_dtb.b00
+      180056  4212ae9e1f4fd48cad148d95e6870ee303702a51187616bc183e86b535de1599  inputs/adsp-fw/adsp_dtb.b01
+        3896  52f7f05f5b37c311e8d7083075682fba1d867751c349f0b4e7c7fcd7e8411c0d  inputs/adsp-fw/adsp_dtb.b02
+        4044  a107fedf9a73c99615660ddf9a7c017cc7c1643c906590e2ce1c9d13eb291e6a  inputs/adsp-fw/adsp_dtb.mdt
+         513  66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81  inputs/adsp-fw/adspr.jsn
+         515  12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f  inputs/adsp-fw/adsps.jsn
+         703  982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b  inputs/adsp-fw/adspua.jsn

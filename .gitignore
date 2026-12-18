@@ -1,0 +1,24 @@
+# Strictly zero proprietary firmware, partition dumps, IPSW, or build binaries
+inputs/
+evidence/
+out/
+.cache/
+logs/
+
+*.img
+*.bin
+*.fw
+*.mbn
+*.tlv
+*.elf
+*.tar
+*.zip
+*.fd
+*.efi
+*.macho
+*.ipsw
+*.dmg
+*.aea
+*.dbr
+*.bak
+*.log

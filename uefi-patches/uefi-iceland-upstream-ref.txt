@@ -1,0 +1,3 @@
+remote=https://github.com/KMUIPRO/uefi-iceland.git
+base_commit=c8ba92429f55b99803c5e444273dc6f251b9b465
+branch=main

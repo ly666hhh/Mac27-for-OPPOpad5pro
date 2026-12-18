@@ -1,0 +1,24 @@
+--- Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c.bak	2026-12-16 12:55:08.659131254 +0800
++++ Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c	2026-12-16 12:55:08.680941256 +0800
+@@ -272,8 +272,19 @@
+     ArmEnableInterrupts ();
+   }
+ 
+-  // Flush Frame Buffer
+-  WriteBackInvalidateDataCacheRange ((VOID *)FbBase, FbLength);
++  // Flush only the active text band + cursor struct (Display_Reserved is WRITE_THROUGH_XN; flushing all 43 MiB per call triggers WDT!)
++  {
++    EFI_FRAME_BUFFER_POSITION *CurPos = (EFI_FRAME_BUFFER_POSITION *)(FbBase + FbLength - sizeof (EFI_FRAME_BUFFER_POSITION));
++    UINT8 Scale = GetFontScale ();
++    UINTN BandH = (UINTN)(FONT_HEIGHT - 4) * Scale;
++    UINTN RowBytes = BandH * FB_WIDTH * FB_BPP;
++    UINTN StartRow = (CurPos->YPos > 0) ? (CurPos->YPos - 1) : 0;
++    UINTN Offset = StartRow * RowBytes;
++    UINTN Len = RowBytes * 2;
++    if (Offset + Len > FbLength) { Len = FbLength - Offset; }
++    WriteBackInvalidateDataCacheRange ((VOID *)(FbBase + Offset), Len);
++    WriteBackInvalidateDataCacheRange ((VOID *)CurPos, sizeof (EFI_FRAME_BUFFER_POSITION));
++  }
+ 
+   return NumberOfBytes;
+ }
