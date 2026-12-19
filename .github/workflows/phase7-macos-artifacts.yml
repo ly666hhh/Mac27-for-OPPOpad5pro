@@ -85,6 +85,21 @@ jobs:
           Path("ws/UniXNU-iceland/feeds.toml").write_text(
               '[[source]]\nname = "sm8850"\nkind = "soc"\nlocal = "../UniXNU-sm8850-common"\n'
           )
+
+          # 4. Keep drivers/Adreno740 (NativeAdrenoABI.h) and drivers/NativeMetal linked after tree.assemble()
+          tp = Path("ws/UniXNU/scripts/unixnu/tree.py")
+          ts = tp.read_text()
+          anchor = "    components.sync_outputs(ctx, modules)\n    return tree"
+          extra_link = (
+              "    for _extra in ('Adreno740', 'NativeMetal'):\n"
+              "        _src = ctx.root / 'drivers' / _extra\n"
+              "        if _src.is_dir() and not (tree / 'drivers' / _extra).exists():\n"
+              "            _link(_src, tree / 'drivers' / _extra)\n"
+              "    components.sync_outputs(ctx, modules)\n"
+              "    return tree"
+          )
+          assert anchor in ts
+          tp.write_text(ts.replace(anchor, extra_link, 1))
           PY
 
       - name: Select defconfig and fetch IPSW OS image + trust caches
