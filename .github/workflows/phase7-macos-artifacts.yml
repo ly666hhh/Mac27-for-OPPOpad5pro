@@ -38,6 +38,14 @@ jobs:
           clang --version
           python3 --version
 
+      - name: Install macOS build tools (ipsw, llvm, rust-src)
+        run: |
+          brew install blacktop/tap/ipsw llvm
+          if command -v rustup >/dev/null 2>&1; then
+            rustup component add rust-src || true
+          fi
+          which ipsw aea llvm-objcopy || ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy
+
       - name: Clone pinned UniXNU & UniXNU-iceland
         run: |
           mkdir -p ws
