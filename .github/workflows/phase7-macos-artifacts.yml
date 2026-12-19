@@ -68,9 +68,9 @@ jobs:
           bs = bs.replace("last_lba = 124444415", "last_lba = 61853690")
           bt.write_text(bs)
 
-          # 3. Point unixnu.local.toml to local UniXNU-sm8850-common
-          Path("ws/UniXNU/unixnu.local.toml").write_text(
-              '[sources]\nsm8850 = "../UniXNU-sm8850-common"\n'
+          # 3. Ensure UniXNU-iceland/feeds.toml points sm8850 to ../UniXNU-sm8850-common
+          Path("ws/UniXNU-iceland/feeds.toml").write_text(
+              '[[source]]\nname = "sm8850"\nkind = "soc"\nlocal = "../UniXNU-sm8850-common"\n'
           )
           PY
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           ./unixnu defconfig -D ../UniXNU-iceland iceland_macos_defconfig
           ./unixnu tree -D ../UniXNU-iceland
-          ./unixnu ipsw -D ../UniXNU-iceland
+          ./unixnu ipsw -D ../UniXNU-iceland fetch OS StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache
 
       - name: Build 64 GiB macOS 27.3 Data Seed (data.dbr) with pinned UUID
         working-directory: ws/UniXNU
