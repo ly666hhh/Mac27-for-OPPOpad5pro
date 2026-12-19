@@ -38,20 +38,25 @@ jobs:
           clang --version
           python3 --version
 
-      - name: Install macOS build tools (ipsw, llvm, rust-src)
+      - name: Install macOS build tools (ipsw, llvm, ninja, cmake, rust-src)
         run: |
-          brew install blacktop/tap/ipsw llvm
+          brew install blacktop/tap/ipsw llvm ninja cmake
           if command -v rustup >/dev/null 2>&1; then
             rustup component add rust-src || true
           fi
-          which ipsw aea llvm-objcopy || ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy
+          which ipsw aea ninja cmake || true
+          ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy || true
 
       - name: Clone pinned UniXNU & UniXNU-iceland
         run: |
           mkdir -p ws
           git clone --depth 50 https://github.com/UniXNU/UniXNU.git ws/UniXNU
           git -C ws/UniXNU checkout 5bb4488 || true
-          git -C ws/UniXNU submodule update --init --depth 1 || true
+          git -C ws/UniXNU submodule update --init --recursive --depth 1 || true
+          if [ ! -d ws/UniXNU/drivers/NativeMetal/cpp ]; then
+            rm -rf ws/UniXNU/drivers/NativeMetal
+            git clone --depth 5 https://github.com/UniXNU/NativeMetal.git ws/UniXNU/drivers/NativeMetal
+          fi
           git clone --depth 50 https://github.com/zhangxucheng018/UniXNU-iceland.git ws/UniXNU-iceland
           git -C ws/UniXNU-iceland checkout 4600ec2 || true
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
@@ -113,7 +118,12 @@ jobs:
         working-directory: ws/UniXNU
         run: |
           OUT="out/iceland/macos-27.3-26C5035r/iceland_macos"
-          ./unixnu runtime -D ../UniXNU-iceland --data-ramdisk "$OUT/runtime/data.dbr"
+          export NATIVE_METAL_DIR="$PWD/drivers/NativeMetal"
+          if ! ./unixnu runtime -D ../UniXNU-iceland --data-ramdisk "$OUT/runtime/data.dbr"; then
+            echo "=== runtime.log tail ==="
+            tail -n 80 "$OUT/logs/runtime.log" 2>/dev/null || true
+            exit 1
+          fi
           ls -lh "$OUT/runtime/"
 
       - name: Stage and hash deliverables
