@@ -38,14 +38,14 @@ jobs:
           clang --version
           python3 --version
 
-      - name: Install macOS build tools (ipsw, llvm, ninja, cmake, rust-src)
+      - name: Install macOS build tools (ipsw, llvm, ninja, cmake, bison, glslang, rust-src)
         run: |
-          brew install blacktop/tap/ipsw llvm ninja cmake
+          brew install blacktop/tap/ipsw llvm ninja cmake bison glslang
           if command -v rustup >/dev/null 2>&1; then
             rustup component add rust-src || true
           fi
-          which ipsw aea ninja cmake || true
-          ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy || true
+          which ipsw aea ninja cmake glslangValidator || true
+          ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy /opt/homebrew/opt/bison/bin/bison || true
 
       - name: Clone pinned UniXNU & UniXNU-iceland
         run: |
