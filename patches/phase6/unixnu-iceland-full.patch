@@ -1,0 +1,3276 @@
+diff --git a/board.toml b/board.toml
+index 1038617..66f7a43 100644
+--- a/board.toml
++++ b/board.toml
+@@ -5,7 +5,7 @@ name = "iceland"
+ soc = "SM8850P"
+ soc_source = "sm8850"
+ os_profile = "macos-27.3-26C5035r"
+-description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM, 3392x2400)"
++description = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS, 3392x2400) on iceland reference board support"
+ kit = "iceland"
+ 
+ [userdata]
+@@ -107,7 +107,7 @@ volume = "ICELANDESP"
+ size_mib = 200
+ timeout = 1
+ loader = "firmware"
+-title = "UniXNU macOS (OPD2513)"
++title = "UniXNU macOS (OPD2511)"
+ tools = true
+ panic_screen = true
+ text_fixups = [
+@@ -163,3 +163,9 @@ unixnu = "../UniXNU"
+ 
+ [package.defconfig]
+ "macos-27.3-26C5035r" = "iceland_macos_defconfig"
++
++[bootimg.image]
++# OPD2511 96 MiB boot_b: the UniXNURamDiskDxe in uefi-iceland decodes the
++# UNXNFAT1 1 MiB Tiano-compressed payload container (ramdisk.py uefi-chunks).
++# A raw 200 MiB FAT payload makes a 211 MiB boot.img that cannot fit boot_b.
++ramdisk_compression = "uefi-chunks"
+diff --git a/configs/opd2511_bringup_defconfig b/configs/opd2511_bringup_defconfig
+new file mode 100644
+index 0000000..d4f1f42
+--- /dev/null
++++ b/configs/opd2511_bringup_defconfig
+@@ -0,0 +1,29 @@
++# OPD2511 minimal Stage-3 bring-up defconfig (macOS 27.3 / arm64e / 12 GB + 256 GB).
++# Derived from iceland_macos_defconfig without changing that original defconfig.
++# Keeps: core XNU, ArmDTPlatform, ArmCpu, SoftwareAES, XnuPrelink/GopFramebuffer
++# component selection (board.toml), CoreCrypto/Pthread source bootstrap, trust
++# cache runtime and the IcelandUfs/SourceStorage + rawdump/owner log chain.
++# Disables only the peripheral archives that depend on the absent macOS SDK /
++# GPU firmware on this offline Linux host (LegacyDisplay and Adreno840).
++CONFIG_XNU_BUILD_ARCHIVES=y
++CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
++CONFIG_XNU_SOURCE_CORECRYPTO14=y
++CONFIG_XNU_SOURCE_PTHREAD=y
++CONFIG_XNU_DT_PANIC_REGION=y
++CONFIG_XNU_ARMVIRT_PLATFORM=n
++CONFIG_XNU_ARM_DT_PLATFORM=y
++CONFIG_XNU_ARMCPU=y
++CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
++CONFIG_XNU_TRUST_CACHE_RUNTIME=y
++CONFIG_XNU_NATIVE_UFS=y
++CONFIG_XNU_SOURCE_STORAGE=y
++CONFIG_XNU_NATIVE_RAM_BLOCK=y
++CONFIG_XNU_OWNER_ROOT_AUDIT=y
++CONFIG_XNU_OWNER_ROOT_TRUST=y
++CONFIG_XNU_OWNER_CACHE_MOUNT=n
++CONFIG_XNU_OWNER_CACHE_STARTUP=n
++CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
++CONFIG_XNU_OWNER_BOOT_MANIFEST=n
++CONFIG_XNU_OWNER_DATA_MOUNT=n
++CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
++CONFIG_XNU_NATIVE_ADRENO=n
+diff --git a/dts/iceland.dts b/dts/iceland.dts
+index 2799d9c..f7172f7 100644
+--- a/dts/iceland.dts
++++ b/dts/iceland.dts
+@@ -2,18 +2,23 @@
+ /include/ "sm8850.dtsi"
+ 
+ /*
+- * OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM)
++ * OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS) on macOS 27.3
++ * Minimal OPD2511 adaptation of the iceland reference board DTS.
+  *
+- * Verified hardware values from live Phase 0 capture (evidence/phase0/live.dts & iomem.txt):
+- *   - Model: Qualcomm Technologies, Inc. Canoe MTP,iceland-O (OPD2513 / OP6547L1)
+- *   - RAM: 16 GB (MemTotal 15,792,500 kB; high clean RAM 0x08_c0000000..0x0b_ffdbefff)
++ * OPD2511-local evidence (evidence/device-dt.txt + evidence/device-iomem-cmdline.txt, 2026-12-16):
++ *   - Model: Qualcomm Technologies, Inc. Canoe MTP,iceland (OPD2511; iceland-reference suffix -O removed)
++ *   - RAM: 12 GB (MemTotal 11,716,172 kB; high clean System RAM 0x08_c0000000..0x0a_ffdbefff)
++ *   - High DRAM window used for ADT handoff: 8 GiB 0x08_c0000000..0x0a_ffffffff
++ *     (top ~64 MiB left outside the window; board.toml owned_memory_size stays 0x180000000 = 6 GiB)
++ *   - compatible intentionally retains oneplus,opd2513 / oneplus,iceland first so the
++ *     existing iceland board drivers keep matching; model/description identify OPD2511.
+  *   - Panel: dual-DSI XN251_P_D_A0024_vid (3392x2400 @ 120 Hz, KTZ8869 backlight)
+  *   - Splash FB: cont_splash_region @ 0xfc800000, size 0x2b00000 (43 MiB)
+  *   - Touch: novatek,nf_nt36536 on 1a80000.spi (qupv3_4_geni_se@1ac0000)
+  */
+ 
+ / {
+-	model = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1)";
++	model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 12 GB + 256 GB)";
+ 	compatible = "oneplus,opd2513", "oneplus,iceland", "qcom,canoep-mtp", "qcom,canoep", "qcom,canoe";
+ 
+ 	chosen {
+@@ -36,13 +41,16 @@
+ 	};
+ 
+ 	/*
+-	 * Primary contiguous clean DRAM window for UniXNU ADT handoff (12 GiB).
+-	 * Verified zero-hole System RAM 0x08_c0000000..0x0b_e4877fff in evidence/phase0/iomem.txt;
+-	 * low DDR banks (0x81960000..0xff7fffff) are adopted via DarwinBoot outside-memory ranges.
++	 * OPD2511 primary contiguous clean DRAM window for UniXNU ADT handoff: 8 GiB.
++	 * OPD2511-local evidence/device-dt.txt memory reg shows high System RAM to 0x0affdbefff
++	 * (12 GB SKU; MemTotal 11,716,172 kB), so the reference 12 GiB window is reduced to
++	 * 0x08c0000000..0x0affffffff, leaving the top ~64 MiB as margin.
++	 * Low DDR banks are adopted via DarwinBoot outside-memory ranges; board.toml
++	 * owned_memory_size remains 0x180000000 (6 GiB).
+ 	 */
+ 	memory@8c0000000 {
+ 		device_type = "memory";
+-		reg = <0x08 0xc0000000 0x03 0x00000000>;
++		reg = <0x08 0xc0000000 0x02 0x00000000>;
+ 	};
+ 
+ 	reserved-memory {
+@@ -164,3 +172,24 @@
+ &ufshc {
+ 	status = "okay";
+ };
++
++/* Phase 6 full-peripheral ADT export: enable and name the SM8850P GPU/GMU/SMMU hardware nodes. */
++&gpu { unixnu,adt-name = "gpu"; status = "okay"; };
++&gmu { unixnu,adt-name = "gmu"; status = "okay"; };
++&gpu_smmu { unixnu,adt-name = "gpu-smmu"; status = "okay"; };
++
++/ {
++	display {
++		compatible = "qcom,mdss_mdp";
++		unixnu,adt-name = "display";
++		reg = <0x00 0x09800000 0x00 0x001c9000>;
++		status = "okay";
++	};
++
++	touch {
++		compatible = "novatek,nf_nt36536";
++		unixnu,adt-name = "touch";
++		reg = <0x00 0x01a80000 0x00 0x00004000>;
++		status = "okay";
++	};
++};
+diff --git a/package/IcelandSourceStorage.cpp b/package/IcelandSourceStorage.cpp
+index 58402ff..0a4bbca 100644
+--- a/package/IcelandSourceStorage.cpp
++++ b/package/IcelandSourceStorage.cpp
+@@ -328,6 +328,29 @@ int native_ufs_store_read(uint64_t block, uint32_t count, void *dst)
+     return r == 0 ? 1 : 0;
+ }
+ 
++// Scatter/gather read over the same persistent Data store window. The struct layout is the one
++// NativeRamBlock.cpp declares (rel block, block count, destination); every run is validated up
++// front and then read through native_ufs_store_read, so a failure of any run returns 0.
++struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };
++int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count)
++{
++    if (!g_data_store_open || !runs || count == 0 || count > 16) {
++        return 0;
++    }
++    for (uint32_t i = 0; i < count; ++i) {
++        if (!runs[i].dst || !runs[i].blocks || runs[i].rel >= g_data_store_sectors ||
++            runs[i].blocks > g_data_store_sectors - runs[i].rel) {
++            return 0;
++        }
++    }
++    for (uint32_t i = 0; i < count; ++i) {
++        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) {
++            return 0;
++        }
++    }
++    return 1;
++}
++
+ int native_ufs_store_write(uint64_t block, uint32_t count, const void *src)
+ {
+     if (!g_data_store_open || !src || count == 0 || block >= g_data_store_sectors || count > g_data_store_sectors - block) {
+diff --git a/package/KeyStoreProbe.cpp b/package/KeyStoreProbe.cpp
+index 7f20f89..8f8c2b0 100644
+--- a/package/KeyStoreProbe.cpp
++++ b/package/KeyStoreProbe.cpp
+@@ -87,6 +87,45 @@ void native_aks_call(uint32_t selector, int32_t result) {
+     if (selector < 96) { aks_count[selector] = aks_count[selector] + 1; aks_rc[selector] = result; }
+     aks_publish();
+ }
++// Exports consumed optionally by AppleKeyStoreState/NativeKeyStoreEvents.cpp (macOS 27.3 ABI).
++// Same boot-arg controlled defaults as the sheng board: per-user bag handles report not-found for
++// PAM/OpenDirectory login, and aks_lock_device latches the soft screen-lock flag so wake shows the
++// Lock Screen login UI. Both can be disabled with aks-user-notfound=0 / aks-screen-lock=0.
++int native_aks_per_user_not_found(void) {
++    static int cached = -2;
++    if (cached == -2) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        int mode = 1;
++#else
++        int mode = 0;
++#endif
++        unsigned value = 0;
++        if (PE_parse_boot_argn("aks-user-notfound", &value, sizeof(value)))
++            mode = (value != 0) ? 1 : 0;
++        cached = mode;
++    }
++    return cached;
++}
++int native_aks_soft_screen_lock(void) {
++    static int cached = -2;
++    if (cached == -2) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        int mode = 1;
++#else
++        int mode = 0;
++#endif
++        unsigned value = 0;
++        if (PE_parse_boot_argn("aks-screen-lock", &value, sizeof(value)))
++            mode = (value != 0) ? 1 : 0;
++        cached = mode;
++    }
++    return cached;
++}
++// Detailed per-user/ring diagnostics are an optional sheng extension; the core selector counters are
++// already recorded by native_aks_call right before this hook, so this build records nothing extra.
++void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
++    (void)selector; (void)scalar_in_count; (void)scalar_in0; (void)result;
++}
+ static void native_keyevents_probe(void) {
+     unsigned enabled = 0, original = 0;
+     if (!PE_parse_boot_argn("offline-key-events", &enabled, sizeof(enabled)) || enabled != 1 ||
+diff --git a/package/build-iceland-adreno840.py b/package/build-iceland-adreno840.py
+index 9151d37..3a22b92 100644
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -17,11 +17,12 @@ from pathlib import Path
+ 
+ DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
+ 
++# SHA-256 pins are the OPD2511 real-device firmware from inputs/gpu-fw (handoff/phase1_firmware_manifest.txt).
+ EXPECTED_FIRMWARE = {
+-    'iceland_gmu_firmware': ('gen80200_gmu.bin', '7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8'),
+-    'iceland_sqe_firmware': ('gen80200_sqe.fw', '1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d'),
+-    'iceland_aqe_firmware': ('gen80200_aqe.fw', 'ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68'),
+-    'iceland_zap_firmware': ('gen80200_zap.mbn', '36ed0f27e04909bc961286041ae918fbf9f81e7d88381b6b87a1a3ccf12cb862'),
++    'iceland_gmu_firmware': ('gen80200_gmu.bin', '259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c'),
++    'iceland_sqe_firmware': ('gen80200_sqe.fw', 'cc4d416207c3a3553d5def208c77abcd50d7cf7948a12045247160a6600e65a9'),
++    'iceland_aqe_firmware': ('gen80200_aqe.fw', 'e5c3ac2a5e2faf3a240479caf17c4c8d41a33a52786022d2cba0e4de411003a1'),
++    'iceland_zap_firmware': ('gen80200_zap.mbn', 'feefc05b38573f16ee9d862ffbd5c92a4a1a4e0b35baeff120763792ab2f73bb'),
+ }
+ 
+ 
+@@ -139,6 +140,9 @@ def main():
+     parser.add_argument('--tree', type=Path, default=Path.cwd())
+     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
+     args = parser.parse_args()
++    if os.environ.get('XNU_NATIVE_ADRENO', '1') != '1':
++        print('build-iceland-adreno840: skipped (CONFIG_XNU_NATIVE_ADRENO != y)')
++        return
+ 
+     tree = args.tree.resolve()
+     device = args.device.resolve()
+diff --git a/package/build-iceland-legacy-display.py b/package/build-iceland-legacy-display.py
+index 9f1a1b7..e1b9107 100644
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -175,6 +175,9 @@ def main():
+     parser.add_argument('--tree', type=Path, default=Path.cwd())
+     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
+     args = parser.parse_args()
++    if os.environ.get('XNU_NATIVE_LEGACY_DISPLAY', '1') != '1':
++        print('build-iceland-legacy-display: skipped (CONFIG_XNU_NATIVE_LEGACY_DISPLAY != y)')
++        return
+ 
+     tree = args.tree.resolve()
+     device = args.device.resolve()
+@@ -669,6 +672,11 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
+         compile_c=compile_c, compile_cpp=compile_cpp, make_late=make_late, require=require,
+     )
+ 
++    # 6i. OPD2511 optional platform hook definitions (weak-import providers absent on this board)
++    compat_src = pkg / 'IcelandOptionalCompat.cpp'
++    compat_obj = out / 'IcelandOptionalCompat.o'
++    compile_cpp(compat_src, compat_obj)
++
+     # 7. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
+     archive = out / 'libNativeLegacyDisplay.late.a'
+     archive.unlink(missing_ok=True)
+@@ -678,7 +686,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
+         out / 'KeyStoreProbe.o', aks_late,
+         aes_late, out / 'aes-bindings.o', out / 'aes-addresses.o', out / 'SoftwareAesProbe.o',
+         eth_late, eth_out / 'eth-bindings.o', eth_out / 'eth-addresses.o',
+-        soft_gpu_obj,
++        soft_gpu_obj, compat_obj,
+         *touch_objs,
+         *usb_objs,
+         *audio_objs,
+@@ -694,7 +702,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
+         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
+         probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
+         aes_src, aes_dir / 'OriginalAESABI.h', pkg / 'SoftwareAesProbe.cpp', aes_abi_path,
+-        eth_src, eth_abi_path, soft_gpu_src,
++        eth_src, eth_abi_path, soft_gpu_src, compat_src,
+     ]
+ 
+     def rel(p: Path) -> str:
+diff --git a/package/legacy-display-26C5035r.json b/package/legacy-display-26C5035r.json
+index 9c9c28a..c31003c 100644
+--- a/package/legacy-display-26C5035r.json
++++ b/package/legacy-display-26C5035r.json
+@@ -2016,6 +2016,7 @@
+   "_native_legacy_vsync_notify": "0xfffffe000ac2e678",
+   "_native_legacy_set_refresh_properties": "0xfffffe000ac329d0",
+   "_native_legacy_swap_info_dispatch": "0xfffffe000ac2e8a0",
++  "_native_legacy_relbufinfo_notify_dispatch": "0xfffffe000ac2e780",
+   "_native_legacy_ioav_timing": "0xfffffe000a7e8d68",
+   "_native_legacy_ioav_timing_colors": "0xfffffe000a7ea2ac",
+   "_native_legacy_ioav_color": "0xfffffe000a7e80c0",
+diff --git a/package/touch/build_touch.py b/package/touch/build_touch.py
+index e9ceef4..88a1c10 100644
+--- a/package/touch/build_touch.py
++++ b/package/touch/build_touch.py
+@@ -100,12 +100,21 @@ def build_touch_objects(
+         if not (gfx_dst / 'IOGraphicsTypes.h').exists():
+             shutil.copyfile(gfx_hdr, gfx_dst / 'IOGraphicsTypes.h')
+ 
++    # Public headers omitted from the Kernel.framework fakeroot and the offline XNU tree:
++    #   IOGraphicsTypes.h   - Apple OSS IOGraphics (IOGraphics-600 main), required by IOHIDTypes.h
++    #   HIDDriverKit/*.h    - generated by the pinned iig from IOHIDFamily/HIDDriverKit/IOHIDDevice.iig
++    # and its public IOHIDDeviceTypes.h. Vendored verbatim under package/touch/compat for offline builds.
++    compat_inc = touch_dir / 'compat'
++    require((compat_inc / 'IOKit/graphics/IOGraphicsTypes.h').is_file(), f'Missing {compat_inc / "IOKit/graphics/IOGraphicsTypes.h"}')
++    require((compat_inc / 'HIDDriverKit/IOHIDDevice.h').is_file(), f'Missing {compat_inc / "HIDDriverKit/IOHIDDevice.h"}')
++    require((compat_inc / 'HIDDriverKit/IOHIDDeviceTypes.h').is_file(), f'Missing {compat_inc / "HIDDriverKit/IOHIDDeviceTypes.h"}')
+     sdk_kernel_hdr = macos_sdk_kernel_hdr if macos_sdk_kernel_hdr.is_dir() else (tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A/Headers')
+     sdk_usr_hdr = tree / '.cache/fakeroot/usr/include'
+     hid_obj = touch_out / 'NativeHidInput.o'
+     compile_cpp(sheng_hid, hid_obj, (
+         '-DNATIVE_HID_SOURCE_API=1',
+         '-I', str(hid_inc),
++        '-I', str(compat_inc),
+         '-idirafter', str(sdk_kernel_hdr),
+         '-idirafter', str(sdk_usr_hdr),
+         '-Wno-deprecated-enum-enum-conversion',
+diff --git a/package/wifi/IcelandWifiNet.cpp b/package/wifi/IcelandWifiNet.cpp
+index d512599..90bf7c3 100644
+--- a/package/wifi/IcelandWifiNet.cpp
++++ b/package/wifi/IcelandWifiNet.cpp
+@@ -497,7 +497,8 @@ void on_rx_packet(void *context, size_t length, nw_packet_reader reader) {
+ }
+ int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
+ void on_rx(const uint8_t *eth, size_t length) { on_rx_packet(const_cast<uint8_t *>(eth), length, flat_read); }
+-const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update };
++const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update,
++                                        nullptr /* rx_packet_ex: optional HW-checksum RX callback, unused on this board */ };
+ 
+ // ---- the interface ----
+ int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
+@@ -681,10 +682,10 @@ int apple80211(bool set, apple80211req &rq) {
+         // Names the networks (WifiScan.h): what airportd sends for a saved network it counts as hidden. The names stay in out.raw,
+         // behind the channels read.
+         const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
+-        static_assert(0x600 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
+-                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
++        static_assert(0x900 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
++                      0x900 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
+         if (copy_in(rq, out.raw, copied)) return EFAULT;
+-        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x600);
++        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x900);
+         const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
+         const int bad = sheng_wifi_scan_multiple_parse(out.raw, held, names);
+         if (!bad) frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);
+diff --git a/package/wifi/IcelandWifiRuntime.cpp b/package/wifi/IcelandWifiRuntime.cpp
+index fccbb43..65ab650 100644
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -406,7 +406,8 @@ void wifiWorker(void *arg, wait_result_t) {
+         pNowNs, pBootNs, pBusyDelayUs, _disable_preemption, _enable_preemption
+     };
+     static const struct nw_wifi_events ev = {
+-        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
++        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
++        nullptr /* rx_packet_ex: optional HW-checksum RX callback, unused on this board */
+     };
+     nw_wifi_set_platform(&plat);
+     nw_wifi_set_events(&ev);
+diff --git a/patches/xnu-12377/iceland-4k-39bit-va.patch b/patches/xnu-12377/iceland-4k-39bit-va.patch
+index 2c8a098..ebc3877 100644
+--- a/patches/xnu-12377/iceland-4k-39bit-va.patch
++++ b/patches/xnu-12377/iceland-4k-39bit-va.patch
+@@ -113,7 +113,7 @@ index 944407c..0eccecb 100644
+  const struct page_table_attr pmap_pt_attr_16k = {
+  	.pta_level_info = pmap_table_level_info_16k,
+  	.pta_root_level = PMAP_TT_L1_LEVEL,
+-@@ -2283,7 +2354,11 @@ pmap_bootstrap(
++@@ -2318,10 +2389,14 @@ pmap_bootstrap(
+  	 *	Initialize the kernel pmap.
+  	 */
+  #if ARM_PARAMETERIZED_PMAP
+@@ -123,6 +123,9 @@ index 944407c..0eccecb 100644
+  	kernel_pmap->pmap_pt_attr = native_pt_attr;
+ +#endif
+  #endif /* ARM_PARAMETERIZED_PMAP */
++ #if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
++ 	kernel_pmap->pmap_pt_attr = &bcm2837_16k_kernel_pt_attr;
++ #endif
+  #if HAS_APPLE_PAC
+  	kernel_pmap->disable_jop = 0;
+ @@ -8066,6 +8141,10 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+diff --git a/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch b/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
+index fa54029..2a8d3be 100644
+--- a/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
++++ b/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
+@@ -38,12 +38,12 @@ index cd18d0d..1e622ec 100644
+  				PM_LOCK();
+  				fInterestedDrivers->appendNewInformee(powerDriver);
+ diff --git a/iokit/Kernel/IOWorkLoop.cpp b/iokit/Kernel/IOWorkLoop.cpp
+-index 1d93f46..da9e221 100644
++index a050a19..f48b665 100644
+ --- a/iokit/Kernel/IOWorkLoop.cpp
+ +++ b/iokit/Kernel/IOWorkLoop.cpp
+-@@ -707,6 +707,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+- 	} else if (IOEventSource::kActive & inEventSource->flags) {
++@@ -712,6 +712,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+  		result = true;
++ #endif
+  	} else if (controlG) {
+ +#if !__has_builtin(__builtin_load_member_function_pointer) && __has_feature(ptrauth_calls)
+ +		/* Without __builtin_load_member_function_pointer on arm64e ptrauth, OSMemberFunctionCast
+@@ -56,7 +56,7 @@ index 1d93f46..da9e221 100644
+  		void *  ptr1;
+  		void *  ptr2;
+  
+-@@ -716,6 +724,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
++@@ -721,6 +729,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+  		if (ptr1 == ptr2) {
+  			result = false;
+  		}
+@@ -64,3 +64,36 @@ index 1d93f46..da9e221 100644
+  	}
+  
+  	return result;
++diff --git a/libkern/libkern/c++/OSMetaClass.h b/libkern/libkern/c++/OSMetaClass.h
++--- a/libkern/libkern/c++/OSMetaClass.h
+++++ b/libkern/libkern/c++/OSMetaClass.h
++@@ -478,6 +478,21 @@
++ 	static inline _ptf_t
++ 	_ptmf2ptf(const OSMetaClassBase *self, void (OSMetaClassBase::*func)(void))
++ 	{
+++#if __has_feature(ptrauth_calls) && !__has_builtin(__builtin_load_member_function_pointer)
+++		union {
+++			void (OSMetaClassBase::*fIn)(void);
+++			void *raw;
+++		} map;
+++		map.fIn = func;
+++		if (!map.raw) {
+++			return NULL;
+++		}
+++		union { void *raw; _ptf_t fPFN; } out;
+++		out.raw = ptrauth_auth_and_resign(map.raw,
+++		    ptrauth_key_function_pointer, ptrauth_type_discriminator(void (OSMetaClassBase::*)(void)),
+++		    ptrauth_key_function_pointer, ptrauth_type_discriminator(_ptf_t));
+++		return out.fPFN;
+++#else
++ 		union {
++ 			void (OSMetaClassBase::*fIn)(void);
++ 			uintptr_t fVTOffset;
++@@ -500,6 +515,7 @@
++ 			// Not virtual, i.e. plain member func
++ 			return map.fPFN;
++ 		}
+++#endif
++ 	}
++ 
++ #else
+diff --git a/patches/xnu-12377/iceland-board-ufs-pac.patch b/patches/xnu-12377/iceland-board-ufs-pac.patch
+index 79ff6b9..5dc3a89 100644
+--- a/patches/xnu-12377/iceland-board-ufs-pac.patch
++++ b/patches/xnu-12377/iceland-board-ufs-pac.patch
+@@ -193,7 +193,7 @@ index 0125a33..41f56d8 100644
+  #endif
+  
+ diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+-index fea9411..22ea59c 100644
++index fea9411..d859b91 100644
+ --- a/pexpert/arm/pe_kprintf.c
+ +++ b/pexpert/arm/pe_kprintf.c
+ @@ -62,7 +62,7 @@ __startup_func
+@@ -214,7 +214,7 @@ index fea9411..22ea59c 100644
+  	if (c == '\n') {
+  		uart_putc('\r');
+  	}
+-@@ -185,3 +187,982 @@ serial_getc(void)
++@@ -185,3 +187,1016 @@ serial_getc(void)
+  {
+  	return uart_getc();
+  }
+@@ -230,7 +230,7 @@ index fea9411..22ea59c 100644
+ + *   - Write Zone A (bounded log): GPT[11] "rawdump" first 8 MiB
+ + *       LBA 49736 .. 51783 inclusive (2048 sectors x 4096 B)
+ + *   - Write Zone B (persistent macOS Data): GPT[16] "unixnu" upper window
+-+ *       LBA [opd_unixnu_data_min_lba .. 124444415] strictly above SHNGROOT
+++ *       LBA [opd_unixnu_data_min_lba .. opd_unixnu_last_lba] strictly above SHNGROOT
+ + *   - PSCI 1.0 SMC SYSTEM_RESET: 0x84000009
+ + * ========================================================================= */
+ +#include <string.h>
+@@ -284,9 +284,10 @@ index fea9411..22ea59c 100644
+ +#define OPD_LOG_FIRST_LBA     49736ULL
+ +#define OPD_LOG_MAX_SECTORS   2048ULL
+ +#define OPD_RAWDUMP_LAST_LBA  115271ULL
+-+#define OPD_UNIXNU_FIRST_LBA  45801216ULL
+-+#define OPD_UNIXNU_LAST_LBA   124444415ULL
+-+#define OPD_UNIXNU_SECTORS    (OPD_UNIXNU_LAST_LBA - OPD_UNIXNU_FIRST_LBA + 1ULL)
+++/* Dynamic GPT[16] "unixnu" acceptance: first LBA >= 4,444,908 (current 256 GB userdata start),
+++ * last LBA inside the reported device capacity, span strictly greater than 262,144 sectors. */
+++#define OPD_UNIXNU_MIN_FIRST_LBA    4444908ULL
+++#define OPD_UNIXNU_MIN_SPAN_SECTORS  262144ULL
+ +#define OPD_MAX_XFER_SECS     28U  /* 112 KiB per SCSI command */
+ +#define OPD_RING_SIZE         (512U * 1024U)
+ +
+@@ -318,6 +319,8 @@ index fea9411..22ea59c 100644
+ +static bool opd_utrl_configured = false;
+ +static bool opd_gpt_verified = false;
+ +static bool opd_unixnu_verified = false;
+++static uint64_t opd_unixnu_first_lba = 0; /* adopted from GPT[16] "unixnu"; 0 until verified */
+++static uint64_t opd_unixnu_last_lba = 0;
+ +static uint64_t opd_unixnu_data_min_lba = 0; /* absolute LBA floor; 0 = writes disabled */
+ +static bool opd_pac_ok = false;
+ +static volatile bool opd_in_panic_flush = false;
+@@ -326,6 +329,15 @@ index fea9411..22ea59c 100644
+ +static uint8_t opd_hdr_staging[OPD_SECTOR_SIZE];
+ +static uint8_t opd_chunk_staging[OPD_MAX_XFER_SECS * OPD_SECTOR_SIZE];
+ +
+++static uint64_t
+++opd_unixnu_sectors(void)
+++{
+++	if (!opd_unixnu_verified || opd_unixnu_last_lba < opd_unixnu_first_lba) {
+++		return 0;
+++	}
+++	return opd_unixnu_last_lba - opd_unixnu_first_lba + 1ULL;
+++}
+++
+ +static void
+ +opd_io_zero(volatile uint8_t *dst, size_t len)
+ +{
+@@ -574,11 +586,16 @@ index fea9411..22ea59c 100644
+ +	    lba + cnt <= OPD_LOG_FIRST_LBA + OPD_LOG_MAX_SECTORS) {
+ +		return true;
+ +	}
+-+	/* Zone B: unixnu persistent macOS Data window strictly above SHNGROOT */
+++	/* Zone B: unixnu persistent macOS Data window strictly above SHNGROOT.
+++	 * Bounds are the GPT[16] values adopted at runtime, never compile-time defaults. */
+ +	if (opd_unixnu_verified &&
+-+	    opd_unixnu_data_min_lba >= OPD_UNIXNU_FIRST_LBA + 256ULL &&
+++	    opd_unixnu_last_lba >= opd_unixnu_first_lba &&
+++	    opd_unixnu_data_min_lba >= opd_unixnu_first_lba &&
+++	    opd_unixnu_data_min_lba - opd_unixnu_first_lba >= 256ULL &&
+++	    opd_unixnu_data_min_lba <= opd_unixnu_last_lba &&
+ +	    lba >= opd_unixnu_data_min_lba &&
+-+	    lba + cnt <= OPD_UNIXNU_LAST_LBA + 1ULL) {
+++	    lba <= opd_unixnu_last_lba &&
+++	    (uint64_t)cnt <= opd_unixnu_last_lba - lba + 1ULL) {
+ +		return true;
+ +	}
+ +	return false;
+@@ -755,6 +772,7 @@ index fea9411..22ea59c 100644
+ +static int
+ +opd_ufs_write10_bounded(uint64_t lba, uint32_t cnt, const void *src, bool fua)
+ +{
+++	/* Enforce the dynamic rawdump / unixnu write boundaries before issuing WRITE(10). */
+ +	if (!opd_write_lba_allowed(lba, cnt)) {
+ +		return -1;
+ +	}
+@@ -791,6 +809,11 @@ index fea9411..22ea59c 100644
+ +static bool
+ +opd_verify_gpt_locked(void)
+ +{
+++	/* Re-derive both partitions on every verification; never keep stale write bounds. */
+++	opd_unixnu_verified = false;
+++	opd_unixnu_first_lba = 0;
+++	opd_unixnu_last_lba = 0;
+++	opd_unixnu_data_min_lba = 0;
+ +	uint32_t cap = opd_rd(OPD_REG_CAP);
+ +	uint32_t ver = opd_rd(OPD_REG_VER);
+ +	uint8_t cdb16[16] = {0};
+@@ -808,7 +831,7 @@ index fea9411..22ea59c 100644
+ +	snprintf(opd_ufs_info, sizeof(opd_ufs_info),
+ +	    "XNU-32DMA VER=%08x CAP=%08x blk=%llu*%u pac=%d",
+ +	    ver, cap, blocks, blksz, opd_pac_ok ? 1 : 0);
+-+	if (blksz != OPD_SECTOR_SIZE || blocks <= OPD_UNIXNU_LAST_LBA) {
+++	if (blksz != OPD_SECTOR_SIZE || blocks <= OPD_RAWDUMP_LAST_LBA) {
+ +		return false;
+ +	}
+ +	if (opd_ufs_read10(1, 1, opd_hdr_staging) != 0 || bcmp(opd_hdr_staging, "EFI PART", 8) != 0) {
+@@ -825,12 +848,20 @@ index fea9411..22ea59c 100644
+ +	    opd_utf16_eq((const uint16_t *)(raw_ent + 56), "rawdump")) {
+ +		opd_gpt_verified = true;
+ +	}
+-+	/* Partition 16 (index 15) "unixnu" is also in LBA 2 (entries 0..31) */
+++	/* Partition 16 (index 15) "unixnu" is also in LBA 2 (entries 0..31).
+++	 * Dynamic 256 GB / 512 GB adoption: name must be UTF-16 "unixnu",
+++	 * ux_first >= 4444908, ux_last < reported capacity, and
+++	 * ux_last - ux_first > 262144 sectors (at least 1 GiB). */
+ +	uint8_t *ux_ent = opd_hdr_staging + (15 * 128);
+ +	uint64_t ux_first = *(uint64_t *)(ux_ent + 32);
+ +	uint64_t ux_last = *(uint64_t *)(ux_ent + 40);
+-+	if (ux_first == OPD_UNIXNU_FIRST_LBA && ux_last == OPD_UNIXNU_LAST_LBA &&
+-+	    opd_utf16_eq((const uint16_t *)(ux_ent + 56), "unixnu")) {
+++	if (opd_utf16_eq((const uint16_t *)(ux_ent + 56), "unixnu") &&
+++	    ux_first >= OPD_UNIXNU_MIN_FIRST_LBA &&
+++	    ux_last > ux_first &&
+++	    ux_last - ux_first > OPD_UNIXNU_MIN_SPAN_SECTORS &&
+++	    ux_last < blocks) {
+++		opd_unixnu_first_lba = ux_first;
+++		opd_unixnu_last_lba = ux_last;
+ +		opd_unixnu_verified = true;
+ +	}
+ +	return opd_gpt_verified;
+@@ -846,12 +877,14 @@ index fea9411..22ea59c 100644
+ +		(void)opd_verify_gpt_locked();
+ +	}
+ +	ok = ok && opd_unixnu_verified;
+++	uint64_t first_lba = opd_unixnu_first_lba;
+++	uint64_t last_lba = opd_unixnu_last_lba;
+ +	opd_hw_release();
+ +	if (!ok) {
+ +		return -1;
+ +	}
+-+	if (out_first_lba) *out_first_lba = OPD_UNIXNU_FIRST_LBA;
+-+	if (out_last_lba) *out_last_lba = OPD_UNIXNU_LAST_LBA;
+++	if (out_first_lba) *out_first_lba = first_lba;
+++	if (out_last_lba) *out_last_lba = last_lba;
+ +	return 0;
+ +}
+ +
+@@ -859,8 +892,11 @@ index fea9411..22ea59c 100644
+ +opd_ufs_unixnu_set_data_min_rel_lba(uint64_t min_rel_lba)
+ +{
+ +	opd_hw_acquire(false);
+-+	if (opd_unixnu_verified && min_rel_lba >= 256ULL && min_rel_lba < OPD_UNIXNU_SECTORS) {
+-+		opd_unixnu_data_min_lba = OPD_UNIXNU_FIRST_LBA + min_rel_lba;
+++	uint64_t total = opd_unixnu_sectors();
+++	if (total != 0 && min_rel_lba >= 256ULL && min_rel_lba < total) {
+++		opd_unixnu_data_min_lba = opd_unixnu_first_lba + min_rel_lba;
+++	} else {
+++		opd_unixnu_data_min_lba = 0;
+ +	}
+ +	opd_hw_release();
+ +}
+@@ -868,8 +904,10 @@ index fea9411..22ea59c 100644
+ +int
+ +opd_ufs_unixnu_read(uint64_t rel_lba, uint32_t sectors, void *dst)
+ +{
+-+	if (!opd_unixnu_verified || !dst || sectors == 0 ||
+-+	    rel_lba >= OPD_UNIXNU_SECTORS || sectors > OPD_UNIXNU_SECTORS - rel_lba) {
+++	uint64_t total = opd_unixnu_sectors();
+++	uint64_t first_lba = opd_unixnu_first_lba;
+++	if (!opd_unixnu_verified || !dst || sectors == 0 || total == 0 ||
+++	    rel_lba >= total || (uint64_t)sectors > total - rel_lba) {
+ +		return -1;
+ +	}
+ +	opd_guardian_ping();
+@@ -884,7 +922,7 @@ index fea9411..22ea59c 100644
+ +	while (done < sectors) {
+ +		uint32_t chunk = sectors - done;
+ +		if (chunk > OPD_MAX_XFER_SECS) chunk = OPD_MAX_XFER_SECS;
+-+		rc = opd_ufs_read10(OPD_UNIXNU_FIRST_LBA + rel_lba + done, chunk, out + (size_t)done * OPD_SECTOR_SIZE);
+++		rc = opd_ufs_read10(first_lba + rel_lba + done, chunk, out + (size_t)done * OPD_SECTOR_SIZE);
+ +		if (rc != 0) break;
+ +		done += chunk;
+ +	}
+@@ -895,11 +933,13 @@ index fea9411..22ea59c 100644
+ +int
+ +opd_ufs_unixnu_write(uint64_t rel_lba, uint32_t sectors, const void *src, int fua)
+ +{
+-+	if (!opd_unixnu_verified || !src || sectors == 0 ||
+-+	    rel_lba >= OPD_UNIXNU_SECTORS || sectors > OPD_UNIXNU_SECTORS - rel_lba) {
+++	uint64_t total = opd_unixnu_sectors();
+++	uint64_t first_lba = opd_unixnu_first_lba;
+++	if (!opd_unixnu_verified || !src || sectors == 0 || total == 0 ||
+++	    rel_lba >= total || (uint64_t)sectors > total - rel_lba) {
+ +		return -1;
+ +	}
+-+	uint64_t abs_lba = OPD_UNIXNU_FIRST_LBA + rel_lba;
+++	uint64_t abs_lba = first_lba + rel_lba;
+ +	if (opd_unixnu_data_min_lba == 0 || abs_lba < opd_unixnu_data_min_lba) {
+ +		return -2;
+ +	}
+@@ -943,15 +983,9 @@ index fea9411..22ea59c 100644
+ +{
+ +	opd_hw_acquire(false);
+ +	bool ok = false;
+-+	if (opd_ufs_ensure_ready_locked() &&
+-+	    opd_ufs_read10(1, 1, opd_hdr_staging) == 0 &&
+-+	    bcmp(opd_hdr_staging, "EFI PART", 8) == 0 &&
+-+	    opd_ufs_read10(2, 1, opd_hdr_staging) == 0) {
+-+		uint8_t *ux_ent = opd_hdr_staging + (15 * 128);
+-+		uint64_t ux_first = *(uint64_t *)(ux_ent + 32);
+-+		uint64_t ux_last = *(uint64_t *)(ux_ent + 40);
+-+		ok = (ux_first == OPD_UNIXNU_FIRST_LBA && ux_last == OPD_UNIXNU_LAST_LBA &&
+-+		      opd_utf16_eq((const uint16_t *)(ux_ent + 56), "unixnu"));
+++	if (opd_ufs_ensure_ready_locked()) {
+++		(void)opd_verify_gpt_locked();
+++		ok = opd_unixnu_verified;
+ +	}
+ +	opd_hw_release();
+ +	return ok ? 1 : 0;
+diff --git a/patches/xnu-12377/series b/patches/xnu-12377/series
+index 937bc03..04d042d 100644
+--- a/patches/xnu-12377/series
++++ b/patches/xnu-12377/series
+@@ -1,4 +1,9 @@
+-# Device patch paths for OPD2513 (OnePlus Pad 3 Pro, SM8850P) on xnu-12377
++# Device patch paths for OPD2511 / iceland (SM8850P) on xnu-12377.
++# Rebased/adapted against UniXNU main 5bb4488 (2026-12-18); see handoff/REPORT.md.
++#
++# iceland-wifi-association-event.patch is intentionally removed: its content is
++# identical to upstream patches/xnu-12377/native-wifi-association-event.patch,
++# already applied by arch:patches/xnu/series (entry 78).
+ iceland-board-ufs-pac.patch
+ iceland-4k-39bit-va.patch
+ iceland-early-panic-diag.patch
+@@ -6,5 +11,4 @@ iceland-darwin26-lockdown-sysctl.patch
+ iceland-block-descriptor-pac.patch
+ iceland-arm64e-ptmf-workloop.patch
+ iceland-ufs-part-read.patch
+-iceland-wifi-association-event.patch
+ iceland-wifi-dma-normal-nc.patch
+diff --git a/package/IcelandOptionalCompat.cpp b/package/IcelandOptionalCompat.cpp
+new file mode 100644
+index 0000000..23238b4
+--- /dev/null
++++ b/package/IcelandOptionalCompat.cpp
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// OPD2511 Phase 6 link-time definitions for optional platform hooks that shared XNU, ArmCpu,
++// GopFramebuffer/NativeLegacyDisplay and Adreno740 code references as weak_import on the full
++// SM8850P stack. OPD2511 Phase 6 V1 does not enable the sheng SM8550 sleep/standby/scheduler
++// providers this tree does not carry:
++//   - display standby notification/wait are no-ops; NativeLegacyDisplay keeps its normal power path;
++//   - DPU hardware-vblank registration reports unsupported (-1), so NativeLegacyDisplay keeps its
++//     own software vsync timer and never sets gopHwVblank (arm/last_abs remain unused fallbacks);
++//   - GPU display-wait hint is a no-op (no sheng GPU DCVS governor in this build);
++//   - scheduler hints report no active sheng-tracked GPU render and do nothing;
++//   - PSCI idle hook pointers are NULL storage (ArmCpu::start may publish its own callbacks; the
++//     unmodified iceland XNU idle path does not invoke them, so idle falls back to WFI);
++//   - sheng_system_sleeping is 0 (no sheng platform-sleep coordinator reports suspended).
++// These do not stand in for any peripheral driver: touch, USB, audio, Wi-Fi, Bluetooth, legacy
++// display, AES, GPU and UFS are compiled from the real device drivers in the sibling archives.
++#include <stdint.h>
++#include <mach/boolean.h>
++#include <pexpert/pexpert.h>
++
++extern "C" {
++
++/* Storage for the PSCI idle hooks declared by UniXNU/drivers/ArmCpu/ArmCpu.cpp. */
++boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
++                                            boolean_t (*migrate_local_timers)(void)) = nullptr;
++void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = nullptr;
++
++/* Optional sheng scheduler/GPU-power coordination hooks (absent providers -> conservative defaults). */
++volatile uint32_t sheng_system_sleeping = 0;
++bool sheng_sched_has_active_gpu_render(void) { return false; }
++void sheng_sched_note_gpu_client_thread(void) {}
++void sheng_gpu_note_display_wait(void) {}
++
++/* Optional sheng SM8550 panel standby / DPU vblank hooks (not provided for OPD2511 in Phase 6 V1). */
++void sheng_display_standby_notify(bool off) { (void)off; }
++void sheng_display_standby_wait_awake(void) {}
++int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -1; }
++void sheng_dpu_vblank_arm(bool enable) { (void)enable; }
++uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
++
++}
+diff --git a/package/touch/compat/IOKit/graphics/IOGraphicsTypes.h b/package/touch/compat/IOKit/graphics/IOGraphicsTypes.h
+new file mode 100644
+index 0000000..6a4e9b3
+--- /dev/null
++++ b/package/touch/compat/IOKit/graphics/IOGraphicsTypes.h
+@@ -0,0 +1,1727 @@
++/*
++ * Copyright (c) 1998-2000 Apple Computer, Inc. All rights reserved.
++ *
++ * @APPLE_LICENSE_HEADER_START@
++ * 
++ * The contents of this file constitute Original Code as defined in and
++ * are subject to the Apple Public Source License Version 1.1 (the
++ * "License").  You may not use this file except in compliance with the
++ * License.  Please obtain a copy of the License at
++ * http://www.apple.com/publicsource and read it before using this file.
++ * 
++ * This Original Code and all software distributed under the License are
++ * distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE OR NON-INFRINGEMENT.  Please see the
++ * License for the specific language governing rights and limitations
++ * under the License.
++ * 
++ * @APPLE_LICENSE_HEADER_END@
++ */
++
++#ifndef _IOKIT_IOGRAPHICSTYPES_H
++#define _IOKIT_IOGRAPHICSTYPES_H
++
++
++#include <IOKit/IOTypes.h>
++#include <IOKit/IOKitKeys.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define IOGRAPHICSTYPES_REV     76
++
++typedef SInt32  IOIndex;
++typedef UInt32  IOSelect;
++typedef UInt32  IOFixed1616;
++typedef UInt32  IODisplayVendorID;
++typedef UInt32  IODisplayProductID;
++
++typedef SInt32  IODisplayModeID;
++enum {
++    // This is the ID given to a programmable timing used at boot time
++    kIODisplayModeIDBootProgrammable = (IODisplayModeID)0xFFFFFFFB,
++    // Lowest (unsigned) DisplayModeID reserved by Apple
++    kIODisplayModeIDReservedBase     = (IODisplayModeID)0x80000000
++};
++
++enum {
++    kIOMaxPixelBits     = 64
++};
++typedef char IOPixelEncoding[ kIOMaxPixelBits ];
++
++// Common Apple pixel formats
++
++#define IO1BitIndexedPixels     "P"
++#define IO2BitIndexedPixels     "PP"
++#define IO4BitIndexedPixels     "PPPP"
++#define IO8BitIndexedPixels     "PPPPPPPP"
++#define IO16BitDirectPixels     "-RRRRRGGGGGBBBBB"
++#define IO32BitDirectPixels     "--------RRRRRRRRGGGGGGGGBBBBBBBB"
++
++#define kIO30BitDirectPixels    "--RRRRRRRRRRGGGGGGGGGGBBBBBBBBBB"
++#define kIO64BitDirectPixels    "-16R16G16B16"
++
++#define kIO16BitFloatPixels     "-16FR16FG16FB16"
++#define kIO32BitFloatPixels     "-32FR32FG32FB32"
++
++// other possible pixel formats
++
++#define IOYUV422Pixels          "Y4U2V2"
++#define IO8BitOverlayPixels     "O8"
++// page flipping
++#define IOPagedPixels           "Page1"
++
++#define IO_SampleTypeAlpha      'A'
++#define IO_SampleTypeSkip       '-'
++
++// Info about a pixel format
++enum {
++    kIOCLUTPixels                   = 0,
++    kIOFixedCLUTPixels              = 1,
++    kIORGBDirectPixels              = 2,
++    kIOMonoDirectPixels             = 3,
++    kIOMonoInverseDirectPixels      = 4,
++    kIORGBSignedDirectPixels        = 5,
++    kIORGBSignedFloatingPointPixels = 6
++};
++
++/*!
++ * @struct IOPixelInformation
++ * @abstract A structure defining the format of a framebuffer.
++ * @discussion This structure is used by IOFramebuffer to define the format of the pixels.
++ * @field bytesPerRow The number of bytes per row.
++ * @field bytesPerPlane Not used.
++ * @field bitsPerPixel The number of bits per pixel, including unused bits and alpha.
++ * @field pixelType One of kIOCLUTPixels (indexed pixels with changeable CLUT), kIORGBDirectPixels (direct pixels).
++ * @field componentCount One for indexed pixels, three for direct pixel formats.
++ * @field bitsPerComponent Number of bits per component in each pixel.
++ * @field componentMasks Mask of the bits valid for each component of the pixel - in R, G, B order for direct pixels.
++ * @field pixelFormat String description of the pixel format - IO32BitDirectPixels, IO16BitDirectPixels etc.
++ * @field flags None defined - set to zero.
++ * @field activeWidth Number of pixels visible per row.
++ * @field activeHeight Number of visible pixel rows.
++ * @field reserved Set to zero.
++ */
++
++struct IOPixelInformation {
++    UInt32                      bytesPerRow;
++    UInt32                      bytesPerPlane;
++    UInt32                      bitsPerPixel;
++    UInt32                      pixelType;
++    UInt32                      componentCount;
++    UInt32                      bitsPerComponent;
++    UInt32                      componentMasks[ 8 * 2 ];
++    IOPixelEncoding             pixelFormat;
++    UInt32                      flags;
++    UInt32                      activeWidth;
++    UInt32                      activeHeight;
++    UInt32                      reserved[ 2 ];
++};
++typedef struct IOPixelInformation IOPixelInformation;
++
++// ID for industry standard display timings
++typedef UInt32  IOAppleTimingID;
++
++/*!
++ * @struct IODisplayModeInformation
++ * @abstract A structure defining the format of a framebuffer.
++ * @discussion This structure is used by IOFramebuffer to define the format of the pixels.
++ * @field nominalWidth Number of pixels visible per row.
++ * @field nominalHeight Number of visible pixel rows.
++ * @field refreshRate Refresh rate in fixed point 16.16.
++ * @field maxDepthIndex Highest depth index available in this display mode.
++ * @field flags Flags for the mode, including: <br>
++ *   kDisplayModeInterlacedFlag mode is interlaced. <br>
++ *   kDisplayModeSimulscanFlag mode is available on multiple display connections. <br>
++ *   kDisplayModeNotPresetFlag mode is not a factory preset for the display (geometry may need correction). <br>
++ *   kDisplayModeStretchedFlag mode is stretched/distorted to match the display aspect ratio. <br>
++ * @field imageWidth Physical width of active image if known, in millimeters, otherwise zero. <br>
++ * @field imageHeight Physical height of active image if known, in millimeters, otherwise zero. <br>
++ * @field reserved Set to zero.
++ */
++
++struct IODisplayModeInformation {
++    UInt32                      nominalWidth;
++    UInt32                      nominalHeight;
++    IOFixed1616                 refreshRate;
++    IOIndex                     maxDepthIndex;
++    UInt32                      flags;
++    UInt16						imageWidth;
++    UInt16						imageHeight;
++    UInt32                      reserved[ 3 ];
++};
++typedef struct IODisplayModeInformation IODisplayModeInformation;
++
++// flags
++enum {
++    kDisplayModeSafetyFlags             = 0x00000007,
++
++    kDisplayModeAlwaysShowFlag          = 0x00000008,
++    kDisplayModeNeverShowFlag           = 0x00000080,
++    kDisplayModeNotResizeFlag           = 0x00000010,
++    kDisplayModeRequiresPanFlag         = 0x00000020,
++
++    kDisplayModeInterlacedFlag          = 0x00000040,
++
++    kDisplayModeSimulscanFlag           = 0x00000100,
++    kDisplayModeBuiltInFlag             = 0x00000400,
++    kDisplayModeNotPresetFlag           = 0x00000200,
++    kDisplayModeStretchedFlag           = 0x00000800,
++    kDisplayModeNotGraphicsQualityFlag  = 0x00001000,
++    kDisplayModeValidateAgainstDisplay  = 0x00002000,
++    kDisplayModeTelevisionFlag          = 0x00100000,
++    kDisplayModeValidForMirroringFlag   = 0x00200000,
++    kDisplayModeAcceleratorBackedFlag   = 0x00400000,
++    kDisplayModeValidForHiResFlag       = 0x00800000,
++    kDisplayModeValidForAirPlayFlag     = 0x01000000,
++    kDisplayModeNativeFlag              = 0x02000000
++};
++enum {
++    kDisplayModeValidFlag               = 0x00000001,
++    kDisplayModeSafeFlag                = 0x00000002,
++    kDisplayModeDefaultFlag             = 0x00000004
++};
++
++#ifndef KERNEL
++// Framebuffer info - obsolete
++
++struct IOFramebufferInformation {
++    IOPhysicalAddress           baseAddress;
++    UInt32                      activeWidth;
++    UInt32                      activeHeight;
++    IOByteCount                 bytesPerRow;
++    IOByteCount                 bytesPerPlane;
++    UInt32                      bitsPerPixel;
++    UInt32                      pixelType;
++    UInt32                      flags;
++    UInt32                      reserved[ 4 ];
++};
++typedef struct IOFramebufferInformation IOFramebufferInformation;
++#endif
++
++// flags
++enum {
++    kFramebufferSupportsCopybackCache   = 0x00010000,
++    kFramebufferSupportsWritethruCache  = 0x00020000,
++    kFramebufferSupportsGammaCorrection = 0x00040000,
++    kFramebufferDisableAltivecAccess    = 0x00080000
++};
++
++// Aperture is an index into supported pixel formats for a mode & depth
++typedef IOIndex IOPixelAperture;
++enum {
++    kIOFBSystemAperture = 0
++};
++
++//// CLUTs
++
++// IOFBSetGamma Sync Types
++#define kIOFBSetGammaSyncNotSpecified       -1
++#define kIOFBSetGammaSyncNoSync             0
++#define kIOFBSetGammaSyncVerticalBlankSync  1
++
++typedef UInt16 IOColorComponent;
++
++/*!
++ * @struct IOColorEntry
++ * @abstract A structure defining one entry of a color lookup table.
++ * @discussion This structure is used by IOFramebuffer to define an entry of a color lookup table.
++ * @field index Number of pixels visible per row.
++ * @field red Value of red component 0-65535.
++ * @field green Value of green component 0-65535.
++ * @field blue Value of blue component 0-65535.
++ */
++
++struct IOColorEntry {
++    UInt16                      index;
++    IOColorComponent            red;
++    IOColorComponent            green;
++    IOColorComponent            blue;
++};
++typedef struct IOColorEntry IOColorEntry;
++
++// options (masks)
++enum {
++    kSetCLUTByValue             = 0x00000001,           // else at index
++    kSetCLUTImmediately         = 0x00000002,           // else at VBL
++    kSetCLUTWithLuminance       = 0x00000004            // else RGB
++};
++
++//// Controller attributes
++
++enum {
++    kIOPowerStateAttribute              = 'pwrs',
++    kIOPowerAttribute                   = 'powr',
++    kIODriverPowerAttribute             = 'dpow',
++    kIOHardwareCursorAttribute          = 'crsr',
++
++    kIOMirrorAttribute                  = 'mirr',
++    kIOMirrorDefaultAttribute           = 'mrdf',
++
++    kIOCapturedAttribute                = 'capd',
++
++    kIOCursorControlAttribute           = 'crsc',
++
++    kIOSystemPowerAttribute             = 'spwr',
++    kIOWindowServerActiveAttribute      = 'wsrv',
++    kIOVRAMSaveAttribute                = 'vrsv',
++    kIODeferCLUTSetAttribute            = 'vclt',
++
++    kIOClamshellStateAttribute          = 'clam',
++
++    kIOFBDisplayPortTrainingAttribute   = 'dpta',
++
++    kIOFBDisplayState                   = 'dstt',
++
++    kIOFBVariableRefreshRate            = 'vrr?',
++
++    kIOFBLimitHDCPAttribute             = 'hdcp',
++    kIOFBLimitHDCPStateAttribute        = 'sHDC',
++
++    kIOFBStop                           = 'stop',
++
++    kIOFBRedGammaScaleAttribute         = 'gslr',    // as of IOGRAPHICSTYPES_REV 54
++    kIOFBGreenGammaScaleAttribute       = 'gslg',    // as of IOGRAPHICSTYPES_REV 54
++    kIOFBBlueGammaScaleAttribute        = 'gslb',    // as of IOGRAPHICSTYPES_REV 54
++
++    kIOFBHDRMetaDataAttribute           = 'hdrm',    // as of IOGRAPHICSTYPES_REV 64
++
++    kIOBuiltinPanelPowerAttribute       = 'pnlp',    // as of IOGRAPHICSTYPES_REV 71
++};
++
++enum {
++    kIOFBHDCPLimit_AllowAll             = 0,
++    kIOFBHDCPLimit_NoHDCP1x             = 1 << 0,
++    kIOFBHDCPLimit_NoHDCP20Type0        = 1 << 1,
++    kIOFBHDCPLimit_NoHDCP20Type1        = 1 << 2,   // Default case
++};
++
++// <rdar://problem/34574357> kIOFBHDRMetaDataAttribute
++struct IOFBHDRMetaDataV1
++{
++    uint16_t            displayPrimary_X0;      // X coordinate of red primary
++    uint16_t            displayPrimary_Y0;      // Y coordinate of red primary
++    uint16_t            displayPrimary_X1;      // X coordinate of green primary
++    uint16_t            displayPrimary_Y1;      // Y coordinate of green primary
++    uint16_t            displayPrimary_X2;      // X coordinate of blue primary
++    uint16_t            displayPrimary_Y2;      // Y coordinate of blue primary
++    uint16_t            displayPrimary_X;       // X coordinate of white primary
++    uint16_t            displayPrimary_Y;       // Y coordinate of white primary
++    uint16_t            desiredLuminance_Max;   // Desired max display luminance
++    uint16_t            desiredLuminance_Min;   // Desired min display luminance
++    uint16_t            desiredLightLevel_Avg;  // Desired max frame-average light level
++    uint16_t            desiredLightLevel_Max;  // Desired max light level
++
++    uint64_t            __reservedA[5];         // Reserved - set to zero
++};
++typedef struct IOFBHDRMetaDataV1 IOFBHDRMetaDataV1;
++typedef union {
++    IOFBHDRMetaDataV1   v1;
++} IOFBHDRMetaData;
++
++// <rdar://problem/29184178> IOGraphics: Implement display state attribute for deteriming display state post wake
++// kIOFBDisplayState
++enum {
++    kIOFBDisplayState_AlreadyActive     = (1 << 0),
++    kIOFBDisplayState_RestoredProfile   = (1 << 1),
++    kIOFBDisplayState_PipelineBlack     = (1 << 2),
++    kIOFBDisplayState_Mask              = (kIOFBDisplayState_AlreadyActive |
++                                           kIOFBDisplayState_RestoredProfile |
++                                           kIOFBDisplayState_PipelineBlack)
++};
++
++// values for kIOWindowServerActiveAttribute
++enum {
++    // States
++    kIOWSAA_Unaccelerated       = 0,    // CPU rendering/access only, no GPU access
++    kIOWSAA_Accelerated         = 1,    // GPU rendering/access only, no CPU mappings
++    kIOWSAA_From_Accelerated    = 2,    // Transitioning from GPU to CPU
++    kIOWSAA_To_Accelerated      = 3,    // Transitioning from CPU to GPU
++    kIOWSAA_Sleep               = 4,
++    kIOWSAA_Hibernate           = kIOWSAA_Sleep,
++    kIOWSAA_DriverOpen          = 5,    // Reserved
++    kIOWSAA_StateMask           = 0xF,
++    // Bits
++    kIOWSAA_Transactional       = 0x10,  // If this bit is present, transition is to/from transactional operation model.
++    // These attributes are internal
++    kIOWSAA_DeferStart          = 0x100,
++    kIOWSAA_DeferEnd            = 0x200,
++    kIOWSAA_NonConsoleDevice    = 0x400,    // If present, associated FB is non-console.  See ERS for further details.
++    kIOWSAA_Reserved            = 0xF0000000
++};
++
++// IOFBNS prefix is IOFramebuffer notifyServer
++enum {
++    kIOFBNS_Rendezvous           = 0x87654321,  // Note sign-bit is 1 here.
++
++    kIOFBNS_MessageMask         = 0x0000000f,
++    kIOFBNS_Sleep               = 0x00,
++    kIOFBNS_Wake                = 0x01,
++    kIOFBNS_Doze                = 0x02,
++
++    // For Wake messages this field contains the current kIOFBDisplayState as
++    // returned by attribute 'kIOFBDisplayState'
++    kIOFBNS_DisplayStateMask    = 0x00000f00,
++    kIOFBNS_DisplayStateShift   = 8,
++
++    // Message Generation Count, top-bit i.e. sign-bit is always 0 for normal
++    // messages, see kIOFBNS_Rendezvous is the only exception and it doesn't
++    // encode a generation count.
++    kIOFBNS_GenerationMask      = 0x7fff0000,
++    kIOFBNS_GenerationShift     = 16,
++};
++
++// values for kIOMirrorAttribute
++enum {
++    kIOMirrorIsPrimary                  = 0x80000000,
++    kIOMirrorHWClipped                  = 0x40000000,
++    kIOMirrorIsMirrored                 = 0x20000000
++};
++
++// values for kIOMirrorDefaultAttribute
++enum {
++    kIOMirrorDefault                    = 0x00000001,
++    kIOMirrorForced                     = 0x00000002
++};
++
++//// Display mode timing information
++
++struct IODetailedTimingInformationV1 {
++    // from EDID defn
++    UInt32                      pixelClock;             // Hertz
++    UInt32                      horizontalActive;       // pixels
++    UInt32                      horizontalBlanking;     // pixels
++    UInt32                      horizontalBorder;       // pixels
++    UInt32                      horizontalSyncOffset;   // pixels
++    UInt32                      horizontalSyncWidth;    // pixels
++    UInt32                      verticalActive;         // lines
++    UInt32                      verticalBlanking;       // lines
++    UInt32                      verticalBorder;         // lines
++    UInt32                      verticalSyncOffset;     // lines
++    UInt32                      verticalSyncWidth;      // lines
++};
++typedef struct IODetailedTimingInformationV1 IODetailedTimingInformationV1;
++
++/*!
++ * @struct IODetailedTimingInformationV2
++ * @abstract A structure defining the detailed timing information of a display mode.
++ * @discussion This structure is used by IOFramebuffer to define detailed timing information for a display mode. The VESA EDID document has more information.
++ * @field __reservedA Set to zero.
++ * @field horizontalScaledInset If the mode is scaled, sets the number of active pixels to remove the left and right edges in order to display an underscanned image.
++ * @field verticalScaledInset If the mode is scaled, sets the number of active lines to remove the top and bottom edges in order to display an underscanned image.
++ * @field scalerFlags If the mode is scaled,
++ *    kIOScaleStretchToFit may be set to allow stretching.
++ *    kIOScaleRotateFlags is mask which may have the value given by kIOScaleRotate90, kIOScaleRotate180, kIOScaleRotate270 to display a rotated framebuffer.
++ * @field horizontalScaled If the mode is scaled, sets the size of the image before scaling or rotation.
++ * @field verticalScaled If the mode is scaled, sets the size of the image before scaling or rotation.
++ * @field signalConfig 
++ *    kIOAnalogSetupExpected set if display expects a blank-to-black setup or pedestal.  See VESA signal standards. <br>
++ *    kIOInterlacedCEATiming set for a CEA style interlaced timing:<br>
++ *      Field 1 vertical blanking = half specified vertical blanking lines. <br>
++ *      Field 2 vertical blanking = (half vertical blanking lines) + 1 line. <br>
++ *      Field 1 vertical offset = half specified vertical sync offset. <br>
++ *      Field 2 vertical offset = (half specified vertical sync offset) + 0.5 lines. <br>
++ * @field signalLevels One of:<br>
++ *   kIOAnalogSignalLevel_0700_0300 0.700 - 0.300 V p-p.<br>
++ *   kIOAnalogSignalLevel_0714_0286 0.714 - 0.286 V p-p.<br>
++ *   kIOAnalogSignalLevel_1000_0400 1.000 - 0.400 V p-p.<br>
++ *   kIOAnalogSignalLevel_0700_0000 0.700 - 0.000 V p-p.<br>
++ * @field pixelClock Pixel clock frequency in Hz.
++ * @field minPixelClock Minimum pixel clock frequency in Hz, with error.
++ * @field maxPixelClock Maximum pixel clock frequency in Hz, with error.
++ * @field horizontalActive Pixel clocks per line.
++ * @field horizontalBlanking Blanking clocks per line.
++ * @field horizontalSyncOffset First clock of horizontal sync.
++ * @field horizontalSyncPulseWidth Width of horizontal sync.
++ * @field verticalActive Number of lines per frame.
++ * @field verticalBlanking Blanking lines per frame.
++ * @field verticalSyncOffset First line of vertical sync.
++ * @field verticalSyncPulseWidth Height of vertical sync.
++ * @field horizontalBorderLeft Number of pixels in left horizontal border.
++ * @field horizontalBorderRight Number of pixels in right horizontal border.
++ * @field verticalBorderTop Number of lines in top vertical border.
++ * @field verticalBorderBottom Number of lines in bottom vertical border.
++ * @field horizontalSyncConfig kIOSyncPositivePolarity for positive polarity horizontal sync (0 for negative).
++ * @field horizontalSyncLevel Zero.
++ * @field verticalSyncConfig kIOSyncPositivePolarity for positive polarity vertical sync (0 for negative).
++ * @field verticalSyncLevel Zero.
++ * @field numLinks number of links to be used by a dual link timing, if zero, assume one link.
++ * @field verticalBlankingExtension maximum number of blanking extension lines that is available. (0 for none).
++ * @field pixelEncoding 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field bitsPerColorComponent 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field colorimetry 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field dynamicRange 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field dscCompressedBitsPerPixel 2018 Timing Features - ERS 2-63 (6.3.1)
++ * @field dscSliceHeight 2018 Timing Features - ERS 2-63 (6.3.1)
++ * @field dscSliceWidth 2018 Timing Features - ERS 2-63 (6.3.1)
++ * @field verticalBlankingMaxStretchPerFrame Max stretch time used for VRR refresh rate ramps
++ * @field verticalBlankingMaxShrinkPerFrame Max shrink time used for VRR refresh rate ramps
++ * @field __reservedB Reserved set to zero.
++ */
++
++struct IODetailedTimingInformationV2 {
++
++    UInt32      __reservedA[3];                 // Init to 0
++    UInt32      horizontalScaledInset;          // pixels
++    UInt32      verticalScaledInset;            // lines
++
++    UInt32      scalerFlags;
++    UInt32      horizontalScaled;
++    UInt32      verticalScaled;
++
++    UInt32      signalConfig;
++    UInt32      signalLevels;
++
++    UInt64      pixelClock;                     // Hz
++
++    UInt64      minPixelClock;                  // Hz - With error what is slowest actual clock
++    UInt64      maxPixelClock;                  // Hz - With error what is fasted actual clock
++
++    UInt32      horizontalActive;               // pixels
++    UInt32      horizontalBlanking;             // pixels
++    UInt32      horizontalSyncOffset;           // pixels
++    UInt32      horizontalSyncPulseWidth;       // pixels
++
++    UInt32      verticalActive;                 // lines
++    UInt32      verticalBlanking;               // lines
++    UInt32      verticalSyncOffset;             // lines
++    UInt32      verticalSyncPulseWidth;         // lines
++
++    UInt32      horizontalBorderLeft;           // pixels
++    UInt32      horizontalBorderRight;          // pixels
++    UInt32      verticalBorderTop;              // lines
++    UInt32      verticalBorderBottom;           // lines
++
++    UInt32      horizontalSyncConfig;
++    UInt32      horizontalSyncLevel;            // Future use (init to 0)
++    UInt32      verticalSyncConfig;
++    UInt32      verticalSyncLevel;              // Future use (init to 0)
++    UInt32      numLinks;
++
++    UInt32      verticalBlankingExtension;      // lines (AdaptiveSync: 0 for non-AdaptiveSync support)
++
++    UInt16      pixelEncoding;
++    UInt16      bitsPerColorComponent;
++    UInt16      colorimetry;
++    UInt16      dynamicRange;
++    
++    UInt16      dscCompressedBitsPerPixel;
++    UInt16      dscSliceHeight;
++    UInt16      dscSliceWidth;
++
++    UInt16      verticalBlankingMaxStretchPerFrame;
++    UInt16      verticalBlankingMaxShrinkPerFrame;
++
++    UInt16      __reservedB[3];                 // Init to 0
++};
++typedef struct IODetailedTimingInformationV2 IODetailedTimingInformationV2;
++typedef struct IODetailedTimingInformationV2 IODetailedTimingInformation;
++
++struct IOTimingInformation {
++    IOAppleTimingID             appleTimingID;  // kIOTimingIDXXX const
++    UInt32                      flags;
++    union {
++      IODetailedTimingInformationV1     v1;
++      IODetailedTimingInformationV2     v2;
++    }                           detailedInfo;
++};
++typedef struct IOTimingInformation IOTimingInformation;
++
++enum {
++    // IOTimingInformation flags
++    kIODetailedTimingValid      = 0x80000000,
++    kIOScalingInfoValid         = 0x40000000
++};
++
++enum {
++    // scalerFlags
++    kIOScaleStretchToFit        = 0x00000001,
++
++    kIOScaleRotateFlags         = 0x000000f0,
++
++    kIOScaleSwapAxes            = 0x00000010,
++    kIOScaleInvertX             = 0x00000020,
++    kIOScaleInvertY             = 0x00000040,
++
++    kIOScaleRotate0             = 0x00000000,
++    kIOScaleRotate90            = kIOScaleSwapAxes | kIOScaleInvertX,
++    kIOScaleRotate180           = kIOScaleInvertX  | kIOScaleInvertY,
++    kIOScaleRotate270           = kIOScaleSwapAxes | kIOScaleInvertY
++};
++
++enum {
++    kIOPixelEncodingNotSupported    = 0x0000,
++    kIOPixelEncodingRGB444          = 0x0001,
++    kIOPixelEncodingYCbCr444        = 0x0002,
++    kIOPixelEncodingYCbCr422        = 0x0004,
++    kIOPixelEncodingYCbCr420        = 0x0008
++};
++
++enum {
++    kIOBitsPerColorComponentNotSupported    = 0x0000,
++    kIOBitsPerColorComponent6               = 0x0001,
++    kIOBitsPerColorComponent8               = 0x0002,
++    kIOBitsPerColorComponent10              = 0x0004,
++    kIOBitsPerColorComponent12              = 0x0008,
++    kIOBitsPerColorComponent16              = 0x0010
++};
++
++enum {
++    kIOColorimetryNotSupported  = 0x0000,
++    kIOColorimetryNativeRGB     = 0x0001,
++    kIOColorimetrysRGB          = 0x0002,
++    kIOColorimetryDCIP3         = 0x0004,
++    kIOColorimetryAdobeRGB      = 0x0008,
++    kIOColorimetryxvYCC         = 0x0010,
++    kIOColorimetryWGRGB         = 0x0020,
++    kIOColorimetryBT601         = 0x0040,
++    kIOColorimetryBT709         = 0x0080,
++    kIOColorimetryBT2020        = 0x0100,
++    kIOColorimetryBT2100        = 0x0200
++};
++
++enum {
++    // dynamicRange - should be in sync with "supportedDynamicRangeModes" enum below
++    kIODynamicRangeNotSupported         = 0x0000,
++    kIODynamicRangeSDR                  = 0x0001,
++    kIODynamicRangeHDR10                = 0x0002,
++    kIODynamicRangeDolbyNormalMode      = 0x0004,
++    kIODynamicRangeDolbyTunnelMode      = 0x0008,
++    kIODynamicRangeTraditionalGammaHDR  = 0x0010,
++    kIODynamicRangeTraditionalGammaSDR  = 0x0020,   // as of IOGRAPHICSTYPES_REV 72
++};
++
++#pragma pack(push, 4)
++struct IOFBDisplayModeDescription {
++    IODisplayModeInformation    info;
++    IOTimingInformation         timingInfo;
++};
++typedef struct IOFBDisplayModeDescription IOFBDisplayModeDescription;
++#pragma pack(pop)
++
++/*!
++ * @struct IODisplayTimingRangeV1
++ * @abstract A structure defining the limits and attributes of a display or framebuffer.
++ * @discussion This structure is used to define the limits for modes programmed as detailed timings by the OS. The VESA EDID is useful background information for many of these fields. A data property with this structure under the key kIOFBTimingRangeKey in a framebuffer will allow the OS to program detailed timings that fall within its range.
++ * @field __reservedA Set to zero.
++ * @field version Set to zero.
++ * @field __reservedB Set to zero.
++ * @field minPixelClock minimum pixel clock frequency in range, in Hz.
++ * @field minPixelClock maximum pixel clock frequency in range, in Hz.
++ * @field maxPixelError largest variation between specified and actual pixel clock frequency, in Hz.
++ * @field supportedSyncFlags mask of supported sync attributes. The following are defined:<br>
++ *    kIORangeSupportsSeparateSyncs - digital separate syncs.<br>
++ *    kIORangeSupportsSyncOnGreen - sync on green.<br>
++ *    kIORangeSupportsCompositeSync - composite sync.<br>
++ *    kIORangeSupportsVSyncSerration - vertical sync has serration and equalization pulses.<br>
++ *    kIORangeSupportsVRR - variable refresh rate. <br>
++ * @field supportedSignalLevels mask of possible signal levels. The following are defined:<br>
++ *    kIORangeSupportsSignal_0700_0300 0.700 - 0.300 V p-p.<br>
++ *    kIORangeSupportsSignal_0714_0286 0.714 - 0.286 V p-p.<br>
++ *    kIORangeSupportsSignal_1000_0400 1.000 - 0.400 V p-p.<br>
++ *    kIORangeSupportsSignal_0700_0000 0.700 - 0.000 V p-p.<br>
++ * @field supportedSignalConfigs mask of possible signal configurations. The following are defined:<br>
++ *    kIORangeSupportsInterlacedCEATiming Supports CEA style interlaced timing:<br>
++ *      Field 1 vertical blanking = specified vertical blanking lines. <br>
++ *      Field 2 vertical blanking = vertical blanking lines + 1 line. <br> 
++ *      Field 1 vertical offset = specified vertical sync offset. <br>
++ *      Field 2 vertical offset = specified vertical sync offset + 0.5 lines. <br>
++ *    kIORangeSupportsInterlacedCEATimingWithConfirm Supports CEA style interlaced timing, but require a confirm.
++ * @field minFrameRate minimum frame rate (vertical refresh frequency) in range, in Hz.
++ * @field maxFrameRate maximum frame rate (vertical refresh frequency) in range, in Hz.
++ * @field minLineRate minimum line rate (horizontal refresh frequency) in range, in Hz.
++ * @field maxLineRate maximum line rate (horizontal refresh frequency) in range, in Hz.
++ * @field maxHorizontalTotal maximum clocks in horizontal line (active + blanking).
++ * @field maxVerticalTotal maximum lines in vertical frame (active + blanking).
++ * @field __reservedD Set to zero.
++ * @field charSizeHorizontalActive horizontalActive must be a multiple of charSizeHorizontalActive.
++ * @field charSizeHorizontalBlanking horizontalBlanking must be a multiple of charSizeHorizontalBlanking.
++ * @field charSizeHorizontalSyncOffset horizontalSyncOffset must be a multiple of charSizeHorizontalSyncOffset.
++ * @field charSizeHorizontalSyncPulse horizontalSyncPulse must be a multiple of charSizeHorizontalSyncPulse.
++ * @field charSizeVerticalActive verticalActive must be a multiple of charSizeVerticalActive.
++ * @field charSizeVerticalBlanking verticalBlanking must be a multiple of charSizeVerticalBlanking.
++ * @field charSizeVerticalSyncOffset verticalSyncOffset must be a multiple of charSizeVerticalSyncOffset.
++ * @field charSizeVerticalSyncPulse verticalSyncPulse must be a multiple of charSizeVerticalSyncPulse.
++ * @field charSizeHorizontalBorderLeft horizontalBorderLeft must be a multiple of charSizeHorizontalBorderLeft.
++ * @field charSizeHorizontalBorderRight horizontalBorderRight must be a multiple of charSizeHorizontalBorderRight.
++ * @field charSizeVerticalBorderTop verticalBorderTop must be a multiple of charSizeVerticalBorderTop.
++ * @field charSizeVerticalBorderBottom verticalBorderBottom must be a multiple of charSizeVerticalBorderBottom.
++ * @field charSizeHorizontalTotal (horizontalActive + horizontalBlanking) must be a multiple of charSizeHorizontalTotal.
++ * @field charSizeVerticalTotal (verticalActive + verticalBlanking) must be a multiple of charSizeVerticalTotal.
++ * @field __reservedE Set to zero.
++ * @field minHorizontalActiveClocks minimum value of horizontalActive.
++ * @field maxHorizontalActiveClocks maximum value of horizontalActive.
++ * @field minHorizontalBlankingClocks minimum value of horizontalBlanking.
++ * @field maxHorizontalBlankingClocks maximum value of horizontalBlanking.
++ * @field minHorizontalSyncOffsetClocks minimum value of horizontalSyncOffset.
++ * @field maxHorizontalSyncOffsetClocks maximum value of horizontalSyncOffset.
++ * @field minHorizontalPulseWidthClocks minimum value of horizontalPulseWidth.
++ * @field maxHorizontalPulseWidthClocks maximum value of horizontalPulseWidth.
++ * @field minVerticalActiveClocks minimum value of verticalActive.
++ * @field maxVerticalActiveClocks maximum value of verticalActive.
++ * @field minVerticalBlankingClocks minimum value of verticalBlanking.
++ * @field maxVerticalBlankingClocks maximum value of verticalBlanking.
++ * @field minVerticalSyncOffsetClocks minimum value of verticalSyncOffset.
++ * @field maxVerticalSyncOffsetClocks maximum value of verticalSyncOffset.
++ * @field minVerticalPulseWidthClocks minimum value of verticalPulseWidth.
++ * @field maxVerticalPulseWidthClocks maximum value of verticalPulseWidth.
++ * @field minHorizontalBorderLeft minimum value of horizontalBorderLeft.
++ * @field maxHorizontalBorderLeft maximum value of horizontalBorderLeft.
++ * @field minHorizontalBorderRight minimum value of horizontalBorderRight.
++ * @field maxHorizontalBorderRight maximum value of horizontalBorderRight.
++ * @field minVerticalBorderTop minimum value of verticalBorderTop.
++ * @field maxVerticalBorderTop maximum value of verticalBorderTop.
++ * @field minVerticalBorderBottom minimum value of verticalBorderBottom.
++ * @field maxVerticalBorderBottom maximum value of verticalBorderBottom.
++ * @field maxNumLinks number of links supported, if zero, 1 link is assumed.
++ * @field minLink0PixelClock minimum pixel clock for link 0 (kHz).
++ * @field maxLink0PixelClock maximum pixel clock for link 0 (kHz).
++ * @field minLink1PixelClock minimum pixel clock for link 1 (kHz).
++ * @field maxLink1PixelClock maximum pixel clock for link 1 (kHz).
++ * @field supportedPixelEncoding 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field supportedBitsPerColorComponent 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field supportedColorimetry 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field supportedDynamicRange 2017 Timing Features - ERS 2-58 (6.3.1)
++ * @field __reservedF Set to zero.
++ */
++
++struct IODisplayTimingRangeV1
++{
++    UInt32      __reservedA[2];                 // Init to 0
++    UInt32      version;                        // Init to 0
++    UInt32      __reservedB[5];                 // Init to 0
++
++    UInt64      minPixelClock;                  // Min dot clock in Hz
++    UInt64      maxPixelClock;                  // Max dot clock in Hz
++
++    UInt32      maxPixelError;                  // Max dot clock error
++    UInt32      supportedSyncFlags;
++    UInt32      supportedSignalLevels;
++    UInt32      supportedSignalConfigs;
++
++    UInt32      minFrameRate;                   // Hz
++    UInt32      maxFrameRate;                   // Hz
++    UInt32      minLineRate;                    // Hz
++    UInt32      maxLineRate;                    // Hz
++
++    UInt32      maxHorizontalTotal;             // Clocks - Maximum total (active + blanking)
++    UInt32      maxVerticalTotal;               // Clocks - Maximum total (active + blanking)
++    UInt32      __reservedD[2];                 // Init to 0
++
++    UInt8       charSizeHorizontalActive;
++    UInt8       charSizeHorizontalBlanking;     
++    UInt8       charSizeHorizontalSyncOffset; 
++    UInt8       charSizeHorizontalSyncPulse; 
++
++    UInt8       charSizeVerticalActive;         
++    UInt8       charSizeVerticalBlanking;       
++    UInt8       charSizeVerticalSyncOffset;     
++    UInt8       charSizeVerticalSyncPulse;      
++
++    UInt8       charSizeHorizontalBorderLeft; 
++    UInt8       charSizeHorizontalBorderRight; 
++    UInt8       charSizeVerticalBorderTop;      
++    UInt8       charSizeVerticalBorderBottom; 
++
++    UInt8       charSizeHorizontalTotal;                // Character size for active + blanking
++    UInt8       charSizeVerticalTotal;                  // Character size for active + blanking
++    UInt16      __reservedE;                            // Reserved (Init to 0)
++
++    UInt32      minHorizontalActiveClocks;
++    UInt32      maxHorizontalActiveClocks;
++    UInt32      minHorizontalBlankingClocks;
++    UInt32      maxHorizontalBlankingClocks;
++
++    UInt32      minHorizontalSyncOffsetClocks;
++    UInt32      maxHorizontalSyncOffsetClocks;
++    UInt32      minHorizontalPulseWidthClocks;
++    UInt32      maxHorizontalPulseWidthClocks;
++
++    UInt32      minVerticalActiveClocks;
++    UInt32      maxVerticalActiveClocks;
++    UInt32      minVerticalBlankingClocks;
++    UInt32      maxVerticalBlankingClocks;
++
++    UInt32      minVerticalSyncOffsetClocks;
++    UInt32      maxVerticalSyncOffsetClocks;
++    UInt32      minVerticalPulseWidthClocks;
++    UInt32      maxVerticalPulseWidthClocks;
++
++    UInt32      minHorizontalBorderLeft;
++    UInt32      maxHorizontalBorderLeft;
++    UInt32      minHorizontalBorderRight;
++    UInt32      maxHorizontalBorderRight;
++
++    UInt32      minVerticalBorderTop;
++    UInt32      maxVerticalBorderTop;
++    UInt32      minVerticalBorderBottom;
++    UInt32      maxVerticalBorderBottom;
++    UInt32      maxNumLinks;                       // number of links, if zero, assume link 1
++    UInt32      minLink0PixelClock;                // min pixel clock for link 0 (kHz)
++    UInt32      maxLink0PixelClock;                // max pixel clock for link 0 (kHz)
++    UInt32      minLink1PixelClock;                // min pixel clock for link 1 (kHz)
++    UInt32      maxLink1PixelClock;                // max pixel clock for link 1 (kHz)
++
++    UInt16      supportedPixelEncoding;
++    UInt16      supportedBitsPerColorComponent;
++    UInt16      supportedColorimetryModes;
++    UInt16      supportedDynamicRangeModes;
++
++    UInt32      __reservedF[1];                    // Init to 0
++};
++    
++typedef struct IODisplayTimingRangeV1 IODisplayTimingRangeV1;
++/*!
++ * @struct IODisplayTimingRangeV2
++ * @abstract A structure defining the limits and attributes of DSC capabilities in a  framebuffer.
++ * @discussion This structure is used to define the limits for DSC enabled modes programmed as detailed timings by the OS. The VESA DSC spec is useful background information for many of these fields.
++ * @field maxBandwidth Maximum permitted bandwidth of the given topology in bits per second.
++ * @field dscMinSliceHeight Minimum slice Height, in units of line.
++ * @field dscMaxSliceHeight Maximum slice Height, in units of line.
++ * @field dscMinSliceWidth  Minimum slice width, in units of line.
++ * @field dscMaxSliceWidth  Maximum slice width, in units of line.
++ * @field dscMinSlicePerLine Minimum slice per Line.
++ * @field dscMaxSlicePerLine Maximum slice per Line.
++ * @field dscMinBPC  Minimum Bits per component, in units of bits.
++ * @field dscMaxBPC  Maximum Bits per component, in units of bits.
++ * @field dscMinBPP  Minimum target bits/pixel, in bpp.
++ * @field dscMaxBPP  Maximum target bits/pixel, in bpp.
++ * @field dscVBR     VBR mode, 0:disabled 1:enabled.
++ * @field dscBlockPredEnable  DSC BP is user or not, 0: not used, 1: used.
++ * @field __reservedF  Set to zero.
++ */
++struct IODisplayTimingRangeV2
++{
++    UInt32      __reservedA[2];                 // Init to 0
++    UInt32      version;                        // Init to 0
++    UInt32      __reservedB[5];                 // Init to 0
++    
++    UInt64      minPixelClock;                  // Min dot clock in Hz
++    UInt64      maxPixelClock;                  // Max dot clock in Hz
++    
++    UInt32      maxPixelError;                  // Max dot clock error
++    UInt32      supportedSyncFlags;
++    UInt32      supportedSignalLevels;
++    UInt32      supportedSignalConfigs;
++    
++    UInt32      minFrameRate;                   // Hz
++    UInt32      maxFrameRate;                   // Hz
++    UInt32      minLineRate;                    // Hz
++    UInt32      maxLineRate;                    // Hz
++    
++    UInt32      maxHorizontalTotal;             // Clocks - Maximum total (active + blanking)
++    UInt32      maxVerticalTotal;               // Clocks - Maximum total (active + blanking)
++    UInt32      __reservedD[2];                 // Init to 0
++    
++    UInt8       charSizeHorizontalActive;
++    UInt8       charSizeHorizontalBlanking;
++    UInt8       charSizeHorizontalSyncOffset;
++    UInt8       charSizeHorizontalSyncPulse;
++    
++    UInt8       charSizeVerticalActive;
++    UInt8       charSizeVerticalBlanking;
++    UInt8       charSizeVerticalSyncOffset;
++    UInt8       charSizeVerticalSyncPulse;
++    
++    UInt8       charSizeHorizontalBorderLeft;
++    UInt8       charSizeHorizontalBorderRight;
++    UInt8       charSizeVerticalBorderTop;
++    UInt8       charSizeVerticalBorderBottom;
++    
++    UInt8       charSizeHorizontalTotal;                // Character size for active + blanking
++    UInt8       charSizeVerticalTotal;                  // Character size for active + blanking
++    UInt16      __reservedE;                            // Reserved (Init to 0)
++    
++    UInt32      minHorizontalActiveClocks;
++    UInt32      maxHorizontalActiveClocks;
++    UInt32      minHorizontalBlankingClocks;
++    UInt32      maxHorizontalBlankingClocks;
++    
++    UInt32      minHorizontalSyncOffsetClocks;
++    UInt32      maxHorizontalSyncOffsetClocks;
++    UInt32      minHorizontalPulseWidthClocks;
++    UInt32      maxHorizontalPulseWidthClocks;
++    
++    UInt32      minVerticalActiveClocks;
++    UInt32      maxVerticalActiveClocks;
++    UInt32      minVerticalBlankingClocks;
++    UInt32      maxVerticalBlankingClocks;
++    
++    UInt32      minVerticalSyncOffsetClocks;
++    UInt32      maxVerticalSyncOffsetClocks;
++    UInt32      minVerticalPulseWidthClocks;
++    UInt32      maxVerticalPulseWidthClocks;
++    
++    UInt32      minHorizontalBorderLeft;
++    UInt32      maxHorizontalBorderLeft;
++    UInt32      minHorizontalBorderRight;
++    UInt32      maxHorizontalBorderRight;
++    
++    UInt32      minVerticalBorderTop;
++    UInt32      maxVerticalBorderTop;
++    UInt32      minVerticalBorderBottom;
++    UInt32      maxVerticalBorderBottom;
++    UInt32      maxNumLinks;                       // number of links, if zero, assume link 1
++    UInt32      minLink0PixelClock;                // min pixel clock for link 0 (kHz)
++    UInt32      maxLink0PixelClock;                // max pixel clock for link 0 (kHz)
++    UInt32      minLink1PixelClock;                // min pixel clock for link 1 (kHz)
++    UInt32      maxLink1PixelClock;                // max pixel clock for link 1 (kHz)
++    
++    UInt16      supportedPixelEncoding;
++    UInt16      supportedBitsPerColorComponent;
++    UInt16      supportedColorimetryModes;
++    UInt16      supportedDynamicRangeModes;
++    
++    UInt32      __reservedF[1];                    // Init to 0
++    UInt64      maxBandwidth;
++    UInt32      dscMinSliceHeight;
++    UInt32      dscMaxSliceHeight;
++    UInt32      dscMinSliceWidth;
++    UInt32      dscMaxSliceWidth;
++    UInt32      dscMinSlicePerLine;
++    UInt32      dscMaxSlicePerLine;
++    UInt16      dscMinBPC;
++    UInt16      dscMaxBPC;
++    UInt16      dscMinBPP;
++    UInt16      dscMaxBPP;
++    UInt8       dscVBR;
++    UInt8       dscBlockPredEnable;
++    UInt32      __reservedC[6];
++};
++    
++typedef struct IODisplayTimingRangeV2 IODisplayTimingRangeV2;
++
++
++typedef struct IODisplayTimingRangeV2 IODisplayTimingRange;
++
++enum {
++    // IOTimingRange version
++    kIOTimingRangeV2      = 0x00000002,
++    kIOTimingRangeV1      = 0x00000000
++};
++
++enum {
++    // supportedPixelEncoding
++    kIORangePixelEncodingNotSupported   = 0x0000,
++    kIORangePixelEncodingRGB444         = 0x0001,
++    kIORangePixelEncodingYCbCr444       = 0x0002,
++    kIORangePixelEncodingYCbCr422       = 0x0004,
++    kIORangePixelEncodingYCbCr420       = 0x0008,
++};
++
++enum {
++    // supportedBitsPerColorComponent
++    kIORangeBitsPerColorComponentNotSupported   = 0x0000,
++    kIORangeBitsPerColorComponent6              = 0x0001,
++    kIORangeBitsPerColorComponent8              = 0x0002,
++    kIORangeBitsPerColorComponent10             = 0x0004,
++    kIORangeBitsPerColorComponent12             = 0x0008,
++    kIORangeBitsPerColorComponent16             = 0x0010,
++};
++
++enum {
++    // supportedColorimetry
++    kIORangeColorimetryNotSupported     = 0x0000,
++    kIORangeColorimetryNativeRGB        = 0x0001,
++    kIORangeColorimetrysRGB             = 0x0002,
++    kIORangeColorimetryDCIP3            = 0x0004,
++    kIORangeColorimetryAdobeRGB         = 0x0008,
++    kIORangeColorimetryxvYCC            = 0x0010,
++    kIORangeColorimetryWGRGB            = 0x0020,
++    kIORangeColorimetryBT601            = 0x0040,
++    kIORangeColorimetryBT709            = 0x0080,
++    kIORangeColorimetryBT2020           = 0x0100,
++    kIORangeColorimetryBT2100           = 0x0200,
++};
++
++enum {
++    // supportedDynamicRangeModes - should be in sync with "dynamicRange" enum above
++    kIORangeDynamicRangeNotSupported        = 0x0000,
++    kIORangeDynamicRangeSDR                 = 0x0001,
++    kIORangeDynamicRangeHDR10               = 0x0002,
++    kIORangeDynamicRangeDolbyNormalMode     = 0x0004,
++    kIORangeDynamicRangeDolbyTunnelMode     = 0x0008,
++    kIORangeDynamicRangeTraditionalGammaHDR = 0x0010,
++    kIORangeDynamicRangeTraditionalGammaSDR = 0x0020,   // as of IOGRAPHICSTYPES_REV 72
++};
++
++enum {
++    // supportedSignalLevels
++    kIORangeSupportsSignal_0700_0300    = 0x00000001,
++    kIORangeSupportsSignal_0714_0286    = 0x00000002,
++    kIORangeSupportsSignal_1000_0400    = 0x00000004,
++    kIORangeSupportsSignal_0700_0000    = 0x00000008
++};
++enum {
++    // supportedSyncFlags
++    kIORangeSupportsSeparateSyncs        = 0x00000001,
++    kIORangeSupportsSyncOnGreen          = 0x00000002,
++    kIORangeSupportsCompositeSync        = 0x00000004,
++    kIORangeSupportsVSyncSerration       = 0x00000008,
++    kIORangeSupportsVRR                  = 0x00000010   // since IOGRAPHICSTYPES_REV 76
++};
++enum {
++    // supportedSignalConfigs
++    kIORangeSupportsInterlacedCEATiming            = 0x00000004,
++    kIORangeSupportsInterlacedCEATimingWithConfirm = 0x00000008,
++    kIORangeSupportsMultiAlignedTiming             = 0x00000040     // since IOGRAPHICSTYPES_REV 75
++};
++
++enum {
++    // signalConfig
++    kIODigitalSignal          = 0x00000001,
++    kIOAnalogSetupExpected    = 0x00000002,
++    kIOInterlacedCEATiming    = 0x00000004,
++    kIONTSCTiming             = 0x00000008,
++    kIOPALTiming              = 0x00000010,
++    kIODSCBlockPredEnable     = 0x00000020,
++    kIOMultiAlignedTiming     = 0x00000040, // since IOGRAPHICSTYPES_REV 73
++};
++
++enum {
++    // signalLevels for analog
++    kIOAnalogSignalLevel_0700_0300 = 0,
++    kIOAnalogSignalLevel_0714_0286 = 1,
++    kIOAnalogSignalLevel_1000_0400 = 2,
++    kIOAnalogSignalLevel_0700_0000 = 3
++};
++
++enum {
++    // horizontalSyncConfig and verticalSyncConfig
++    kIOSyncPositivePolarity     = 0x00000001
++};
++
++/*!
++ * @struct IODisplayScalerInformation
++ * @abstract A structure defining the scaling capabilities of a framebuffer.
++ * @discussion This structure is used to define the limits for modes programmed as detailed timings by the OS. A data property with this structure under the key kIOFBScalerInfoKey in a framebuffer will allow the OS to program detailed timings that are scaled to a displays native resolution.
++ * @field __reservedA Set to zero.
++ * @field version Set to zero.
++ * @field __reservedB Set to zero.
++ * @field scalerFeatures Mask of scaling features. The following are defined:<br>
++ *   kIOScaleStretchOnly If set the framebuffer can only provide stretched scaling with non-square pixels, without borders.<br>
++ *   kIOScaleCanUpSamplePixels If set framebuffer can scale up from a smaller number of source pixels to a larger native timing (eg. 640x480 pixels on a 1600x1200 timing).<br>
++ *   kIOScaleCanDownSamplePixels If set framebuffer can scale down from a larger number of source pixels to a smaller native timing (eg. 1600x1200 pixels on a 640x480 timing).<br>
++ *   kIOScaleCanScaleInterlaced If set framebuffer can scale an interlaced detailed timing.<br>
++ *   kIOScaleCanSupportInset If set framebuffer can support scaled modes with non-zero horizontalScaledInset, verticalScaledInset fields.<br>
++ *   kIOScaleCanRotate If set framebuffer can support some of the flags in the kIOScaleRotateFlags mask.<br>
++ *   kIOScaleCanBorderInsetOnly If set framebuffer can support scaled modes with non-zero horizontalScaledInset, verticalScaledInset fields, but requires the active pixels to be equal in size to the inset area, ie. can do insets with a border versus scaling an image.<br>
++ * @field maxHorizontalPixels Maximum number of horizontal source pixels (horizontalScaled).<br>
++ * @field maxVerticalPixels Maximum number of vertical source pixels (verticalScaled).<br>
++ * @field __reservedC Set to zero.
++ */
++
++struct IODisplayScalerInformation {
++    UInt32              __reservedA[1];         // Init to 0
++    UInt32              version;                // Init to 0
++    UInt32              __reservedB[2];         // Init to 0
++    
++    IOOptionBits        scalerFeatures;
++    UInt32              maxHorizontalPixels;
++    UInt32              maxVerticalPixels;
++    UInt32              __reservedC[5];         // Init to 0
++};
++typedef struct IODisplayScalerInformation IODisplayScalerInformation;
++
++enum {
++    /* scalerFeatures */
++    kIOScaleStretchOnly           = 0x00000001,
++    kIOScaleCanUpSamplePixels     = 0x00000002,
++    kIOScaleCanDownSamplePixels   = 0x00000004,
++    kIOScaleCanScaleInterlaced    = 0x00000008,
++    kIOScaleCanSupportInset       = 0x00000010,
++    kIOScaleCanRotate             = 0x00000020,
++    kIOScaleCanBorderInsetOnly    = 0x00000040
++};
++
++//// Connections
++
++enum {
++    kOrConnections                      = 0xffffffe,
++    kAndConnections                     = 0xffffffd
++};
++
++enum {
++    kConnectionFlags                    = 'flgs',
++    kConnectionSyncEnable               = 'sync',
++    kConnectionSyncFlags                = 'sycf',
++    kConnectionSupportsAppleSense       = 'asns',
++    kConnectionSupportsLLDDCSense       = 'lddc',
++    kConnectionSupportsHLDDCSense       = 'hddc',
++    kConnectionEnable                   = 'enab',
++    kConnectionCheckEnable              = 'cena',
++    kConnectionProbe                    = 'prob',
++    kConnectionIgnore                   = '\0igr',
++    kConnectionChanged                  = 'chng',
++    kConnectionPower                    = 'powr',
++    kConnectionPostWake                 = 'pwak',
++    kConnectionDisplayParameterCount    = 'pcnt',
++    kConnectionDisplayParameters        = 'parm',
++    kConnectionOverscan                 = 'oscn',
++    kConnectionVideoBest                = 'vbst',
++
++    kConnectionRedGammaScale            = 'rgsc',
++    kConnectionGreenGammaScale          = 'ggsc',
++    kConnectionBlueGammaScale           = 'bgsc',
++    kConnectionGammaScale               = 'gsc ',
++    kConnectionFlushParameters          = 'flus',
++
++    kConnectionVBLMultiplier            = 'vblm',
++
++    kConnectionHandleDisplayPortEvent   = 'dpir',
++
++    kConnectionPanelTimingDisable       = 'pnlt',
++
++    kConnectionColorMode                = 'cyuv',
++    kConnectionColorModesSupported      = 'colr',
++    kConnectionColorDepthsSupported     = ' bpc',
++
++    kConnectionControllerDepthsSupported = '\0grd',
++    kConnectionControllerColorDepth      = '\0dpd',
++    kConnectionControllerDitherControl   = '\0gdc',
++
++    kConnectionDisplayFlags              = 'dflg',
++
++    kConnectionEnableAudio               = 'aud ',
++    kConnectionAudioStreaming            = 'auds',
++
++    kConnectionStartOfFrameTime          = 'soft',  // as of IOGRAPHICSTYPES_REV 65
++};
++
++// kConnectionFlags values
++enum {
++    kIOConnectionBuiltIn                = 0x00000800,
++    kIOConnectionStereoSync             = 0x00008000
++};
++
++// kConnectionSyncControl values
++enum {
++    kIOHSyncDisable                     = 0x00000001,
++    kIOVSyncDisable                     = 0x00000002,
++    kIOCSyncDisable                     = 0x00000004,
++    kIONoSeparateSyncControl            = 0x00000040,
++    kIOTriStateSyncs                    = 0x00000080,
++    kIOSyncOnBlue                       = 0x00000008,
++    kIOSyncOnGreen                      = 0x00000010,
++    kIOSyncOnRed                        = 0x00000020
++};
++
++// kConnectionHandleDisplayPortEvent values
++enum {
++    kIODPEventStart                             = 1,
++    kIODPEventIdle                              = 2,
++
++    kIODPEventForceRetrain                      = 3,
++
++    kIODPEventRemoteControlCommandPending       = 256,
++    kIODPEventAutomatedTestRequest              = 257,
++    kIODPEventContentProtection                 = 258,
++    kIODPEventMCCS                              = 259,
++    kIODPEventSinkSpecific                      = 260
++};
++
++#define kIODisplayAttributesKey         "IODisplayAttributes"
++
++#define kIODisplaySupportsUnderscanKey  "IODisplaySupportsUnderscan"
++#define kIODisplaySupportsBasicAudioKey "IODisplaySupportsBasicAudio"
++#define kIODisplaySupportsYCbCr444Key   "IODisplaySupportsYCbCr444"
++#define kIODisplaySupportsYCbCr422Key   "IODisplaySupportsYCbCr422"
++#define kIODisplaySelectedColorModeKey  "cmod"
++
++enum
++{ 
++    kIODisplayColorMode         = kConnectionColorMode,
++};
++
++#if 0
++enum
++{
++    // kConnectionColorMode attribute
++    kIODisplayColorModeReserved   = 0x00000000,
++    kIODisplayColorModeRGB        = 0x00000001,
++    kIODisplayColorModeYCbCr422   = 0x00000010,
++    kIODisplayColorModeYCbCr444   = 0x00000100,
++    kIODisplayColorModeRGBLimited = 0x00001000,
++    kIODisplayColorModeAuto       = 0x10000000,
++};
++#endif
++
++enum
++{ 
++    // kConnectionColorDepthsSupported attribute
++    kIODisplayRGBColorComponentBitsUnknown       = 0x00000000,
++    kIODisplayRGBColorComponentBits6             = 0x00000001,
++    kIODisplayRGBColorComponentBits8             = 0x00000002,
++    kIODisplayRGBColorComponentBits10            = 0x00000004,
++    kIODisplayRGBColorComponentBits12            = 0x00000008,
++    kIODisplayRGBColorComponentBits14            = 0x00000010,
++    kIODisplayRGBColorComponentBits16            = 0x00000020,
++
++    kIODisplayYCbCr444ColorComponentBitsUnknown  = 0x00000000,
++    kIODisplayYCbCr444ColorComponentBits6        = 0x00000100,
++    kIODisplayYCbCr444ColorComponentBits8        = 0x00000200,
++    kIODisplayYCbCr444ColorComponentBits10       = 0x00000400,
++    kIODisplayYCbCr444ColorComponentBits12       = 0x00000800,
++    kIODisplayYCbCr444ColorComponentBits14       = 0x00001000,
++    kIODisplayYCbCr444ColorComponentBits16       = 0x00002000,
++
++    kIODisplayYCbCr422ColorComponentBitsUnknown  = 0x00000000,
++    kIODisplayYCbCr422ColorComponentBits6        = 0x00010000,
++    kIODisplayYCbCr422ColorComponentBits8        = 0x00020000,
++    kIODisplayYCbCr422ColorComponentBits10       = 0x00040000,
++    kIODisplayYCbCr422ColorComponentBits12       = 0x00080000,
++    kIODisplayYCbCr422ColorComponentBits14       = 0x00100000,
++    kIODisplayYCbCr422ColorComponentBits16       = 0x00200000,
++};
++
++enum
++{ 
++    // kConnectionDitherControl attribute
++    kIODisplayDitherDisable          = 0x00000000,
++    kIODisplayDitherSpatial          = 0x00000001,
++    kIODisplayDitherTemporal         = 0x00000002,
++    kIODisplayDitherFrameRateControl = 0x00000004,
++    kIODisplayDitherDefault          = 0x00000080,
++    kIODisplayDitherAll              = 0x000000FF,
++    kIODisplayDitherRGBShift         = 0,
++    kIODisplayDitherYCbCr444Shift    = 8,
++    kIODisplayDitherYCbCr422Shift    = 16,
++};
++
++enum
++{ 
++    // kConnectionDisplayFlags attribute
++    kIODisplayNeedsCEAUnderscan      = 0x00000001,
++};
++
++enum
++{
++	kIODisplayPowerStateOff       =	0,
++	kIODisplayPowerStateMinUsable =	1,
++	kIODisplayPowerStateOn        = 2,
++};
++
++#define IO_DISPLAY_CAN_FILL             0x00000040
++#define IO_DISPLAY_CAN_BLIT             0x00000020
++
++#define IO_24BPP_TRANSFER_TABLE_SIZE    256
++#define IO_15BPP_TRANSFER_TABLE_SIZE    256
++#define IO_8BPP_TRANSFER_TABLE_SIZE     256
++#define IO_12BPP_TRANSFER_TABLE_SIZE    256
++#define IO_2BPP_TRANSFER_TABLE_SIZE     256
++
++#define STDFB_BM256_TO_BM38_MAP_SIZE    256
++#define STDFB_BM38_TO_BM256_MAP_SIZE    256
++#define STDFB_BM38_TO_256_WITH_LOGICAL_SIZE     \
++        (STDFB_BM38_TO_BM256_MAP_SIZE + (256/sizeof(int)))
++
++#define STDFB_4BPS_TO_5BPS_MAP_SIZE     16
++#define STDFB_5BPS_TO_4BPS_MAP_SIZE     32
++
++enum {
++    // connection types for IOServiceOpen
++    kIOFBServerConnectType              = 0,
++    kIOFBSharedConnectType              = 1,
++    kIOGDiagnoseGTraceType              = 11452,  // On Display Wrangler
++    kIOGDiagnoseConnectType             = 38744,
++};
++
++enum {
++    // options for IOServiceRequestProbe()
++    kIOFBUserRequestProbe               = 0x00000001
++};
++
++struct IOGPoint {
++    SInt16      x;
++    SInt16      y;
++};
++typedef struct IOGPoint IOGPoint;
++
++struct IOGSize {
++    SInt16      width;
++    SInt16      height;
++};
++typedef struct IOGSize IOGSize;
++
++struct IOGBounds {
++    SInt16      minx;
++    SInt16      maxx;
++    SInt16      miny;
++    SInt16      maxy;
++};
++typedef struct IOGBounds IOGBounds;
++
++#ifndef kIODescriptionKey
++
++#if !defined(__Point__) && !defined(BINTREE_H) && !defined(__MACTYPES__)
++#define __Point__
++typedef IOGPoint Point;
++#endif
++
++#if !defined(__Bounds__) && !defined(BINTREE_H) && !defined(__MACTYPES__)
++#define __Bounds__
++typedef IOGBounds Bounds;
++#endif
++
++#endif /* !kIODescriptionKey */
++
++// cursor description
++
++enum {
++   kTransparentEncoding         = 0,
++   kInvertingEncoding
++};
++
++enum {
++   kTransparentEncodingShift    = (kTransparentEncoding << 1),
++   kTransparentEncodedPixel     = (0x01 << kTransparentEncodingShift),
++
++   kInvertingEncodingShift      = (kInvertingEncoding << 1),
++   kInvertingEncodedPixel       = (0x01 << kInvertingEncodingShift)
++};
++
++enum {
++   kHardwareCursorDescriptorMajorVersion        = 0x0001,
++   kHardwareCursorDescriptorMinorVersion        = 0x0000
++};
++
++/*!
++ * @struct IOHardwareCursorDescriptor
++ * @abstract A structure defining the format of a hardware cursor.
++ * @discussion This structure is used by IOFramebuffer to define the format of a hardware cursor.
++ * @field majorVersion Set to kHardwareCursorDescriptorMajorVersion.
++ * @field minorVersion Set to kHardwareCursorDescriptorMinorVersion.
++ * @field height Maximum size of the cursor.
++ * @field width Maximum size of the cursor.
++ * @field bitDepth Number bits per pixel, or a QD/QT pixel type, for example kIO8IndexedPixelFormat, kIO32ARGBPixelFormat.
++ * @field maskBitDepth Unused.
++ * @field numColors Number of colors for indexed pixel types.
++ * @field colorEncodings An array pointer specifying the pixel values corresponding to the indices into the color table, for indexed pixel types.
++ * @field flags None defined, set to zero.
++ * @field supportedSpecialEncodings Mask of supported special pixel values, eg. kTransparentEncodedPixel, kInvertingEncodedPixel.
++ * @field specialEncodings Array of pixel values for each supported special encoding.
++ */
++
++struct IOHardwareCursorDescriptor {
++   UInt16               majorVersion;
++   UInt16               minorVersion;
++   UInt32               height;
++   UInt32               width;
++   UInt32               bitDepth;                       // bits per pixel, or a QD/QT pixel type
++   UInt32               maskBitDepth;                   // unused
++   UInt32               numColors;                      // number of colors in the colorMap. ie. 
++   UInt32 *             colorEncodings;
++   UInt32               flags;
++   UInt32               supportedSpecialEncodings;
++   UInt32               specialEncodings[16];
++};
++typedef struct IOHardwareCursorDescriptor IOHardwareCursorDescriptor;
++
++enum {
++   kHardwareCursorInfoMajorVersion              = 0x0001,
++   kHardwareCursorInfoMinorVersion              = 0x0000
++};
++
++/*!
++ * @struct IOHardwareCursorInfo
++ * @abstract A structure defining the converted data of a hardware cursor.
++ * @discussion This structure is used by IOFramebuffer to return the data of a hardware cursor by convertCursorImage() after conversion based on the IOHardwareCursorDescriptor passed to that routine.
++ * @field majorVersion Set to kHardwareCursorInfoMajorVersion.
++ * @field minorVersion Set to kHardwareCursorInfoMinorVersion.
++ * @field cursorHeight The actual size of the cursor is returned.
++ * @field cursorWidth The actual size of the cursor is returned.
++ * @field colorMap Pointer to array of IOColorEntry structures, with the number of elements set by the numColors field of the IOHardwareCursorDescriptor. Zero should be passed for direct pixel formats.
++ * @field hardwareCursorData Buffer to receive the converted cursor data.
++ * @field cursorHotSpotX Cursor's hotspot.
++ * @field cursorHotSpotY Cursor's hotspot.
++ * @field reserved Reserved, set to zero.
++ */
++
++struct IOHardwareCursorInfo {
++   UInt16               majorVersion;
++   UInt16               minorVersion;
++   UInt32               cursorHeight;
++   UInt32               cursorWidth;
++   // nil or big enough for hardware's max colors
++   IOColorEntry *       colorMap;
++   UInt8 *              hardwareCursorData;
++   UInt16               cursorHotSpotX;
++   UInt16               cursorHotSpotY;
++   UInt32               reserved[5];
++};
++typedef struct IOHardwareCursorInfo IOHardwareCursorInfo;
++
++// interrupt types
++
++enum {
++    kIOFBVBLInterruptType               = 'vbl ',
++    kIOFBHBLInterruptType               = 'hbl ',
++    kIOFBFrameInterruptType             = 'fram',
++    // Demand to check configuration (Hardware unchanged)
++    kIOFBConnectInterruptType           = 'dci ',
++    // Demand to rebuild (Hardware has reinitialized on dependent change)
++    kIOFBChangedInterruptType           = 'chng',
++    // Demand to remove framebuffer (Hardware not available on dependent change -- but must not buserror)
++    kIOFBOfflineInterruptType           = 'remv',
++    // Notice that hardware is available (after being removed)
++    kIOFBOnlineInterruptType            = 'add ',
++    // DisplayPort short pulse
++    kIOFBDisplayPortInterruptType           = 'dpir',
++    // DisplayPort link event
++    kIOFBDisplayPortLinkChangeInterruptType = 'dplk',
++    // MCCS
++    kIOFBMCCSInterruptType                  = 'mccs',
++    // early vram notification
++    kIOFBWakeInterruptType                  = 'vwak',
++};
++
++// IOAppleTimingID's
++enum {
++    kIOTimingIDInvalid               = 0,       /*  Not a standard timing */
++    kIOTimingIDApple_FixedRateLCD    = 42,      /*  Lump all fixed-rate LCDs into one category.*/
++    kIOTimingIDApple_512x384_60hz    = 130,     /*  512x384  (60 Hz) Rubik timing. */
++    kIOTimingIDApple_560x384_60hz    = 135,     /*  560x384  (60 Hz) Rubik-560 timing. */
++    kIOTimingIDApple_640x480_67hz    = 140,     /*  640x480  (67 Hz) HR timing. */
++    kIOTimingIDApple_640x400_67hz    = 145,     /*  640x400  (67 Hz) HR-400 timing. */
++    kIOTimingIDVESA_640x480_60hz     = 150,     /*  640x480  (60 Hz) VGA timing. */
++    kIOTimingIDVESA_640x480_72hz     = 152,     /*  640x480  (72 Hz) VGA timing. */
++    kIOTimingIDVESA_640x480_75hz     = 154,     /*  640x480  (75 Hz) VGA timing. */
++    kIOTimingIDVESA_640x480_85hz     = 158,     /*  640x480  (85 Hz) VGA timing. */
++    kIOTimingIDGTF_640x480_120hz     = 159,     /*  640x480  (120 Hz) VESA Generalized Timing Formula */
++    kIOTimingIDApple_640x870_75hz    = 160,     /*  640x870  (75 Hz) FPD timing.*/
++    kIOTimingIDApple_640x818_75hz    = 165,     /*  640x818  (75 Hz) FPD-818 timing.*/
++    kIOTimingIDApple_832x624_75hz    = 170,     /*  832x624  (75 Hz) GoldFish timing.*/
++    kIOTimingIDVESA_800x600_56hz     = 180,     /*  800x600  (56 Hz) SVGA timing. */
++    kIOTimingIDVESA_800x600_60hz     = 182,     /*  800x600  (60 Hz) SVGA timing. */
++    kIOTimingIDVESA_800x600_72hz     = 184,     /*  800x600  (72 Hz) SVGA timing. */
++    kIOTimingIDVESA_800x600_75hz     = 186,     /*  800x600  (75 Hz) SVGA timing. */
++    kIOTimingIDVESA_800x600_85hz     = 188,     /*  800x600  (85 Hz) SVGA timing. */
++    kIOTimingIDVESA_1024x768_60hz    = 190,     /* 1024x768  (60 Hz) VESA 1K-60Hz timing. */
++    kIOTimingIDVESA_1024x768_70hz    = 200,     /* 1024x768  (70 Hz) VESA 1K-70Hz timing. */
++    kIOTimingIDVESA_1024x768_75hz    = 204,     /* 1024x768  (75 Hz) VESA 1K-75Hz timing (very similar to kIOTimingIDApple_1024x768_75hz). */
++    kIOTimingIDVESA_1024x768_85hz    = 208,     /* 1024x768  (85 Hz) VESA timing. */
++    kIOTimingIDApple_1024x768_75hz   = 210,     /* 1024x768  (75 Hz) Apple 19" RGB. */
++    kIOTimingIDVESA_1152x864_75hz    = 215,     /* 1152x864  (75 Hz) VESA timing. */
++    kIOTimingIDApple_1152x870_75hz   = 220,     /* 1152x870  (75 Hz) Apple 21" RGB. */
++    kIOTimingIDAppleNTSC_ST          = 230,     /*  512x384  (60 Hz, interlaced, non-convolved). */
++    kIOTimingIDAppleNTSC_FF          = 232,     /*  640x480  (60 Hz, interlaced, non-convolved). */
++    kIOTimingIDAppleNTSC_STconv      = 234,     /*  512x384  (60 Hz, interlaced, convolved). */
++    kIOTimingIDAppleNTSC_FFconv      = 236,     /*  640x480  (60 Hz, interlaced, convolved). */
++    kIOTimingIDApplePAL_ST           = 238,     /*  640x480  (50 Hz, interlaced, non-convolved). */
++    kIOTimingIDApplePAL_FF           = 240,     /*  768x576  (50 Hz, interlaced, non-convolved). */
++    kIOTimingIDApplePAL_STconv       = 242,     /*  640x480  (50 Hz, interlaced, convolved). */
++    kIOTimingIDApplePAL_FFconv       = 244,     /*  768x576  (50 Hz, interlaced, convolved). */
++    kIOTimingIDVESA_1280x960_75hz    = 250,     /* 1280x960  (75 Hz) */
++    kIOTimingIDVESA_1280x960_60hz    = 252,     /* 1280x960  (60 Hz) */
++    kIOTimingIDVESA_1280x960_85hz    = 254,     /* 1280x960  (85 Hz) */
++    kIOTimingIDVESA_1280x1024_60hz   = 260,     /* 1280x1024 (60 Hz) */
++    kIOTimingIDVESA_1280x1024_75hz   = 262,     /* 1280x1024 (75 Hz) */
++    kIOTimingIDVESA_1280x1024_85hz   = 268,     /* 1280x1024 (85 Hz) */
++    kIOTimingIDVESA_1600x1200_60hz   = 280,     /* 1600x1200 (60 Hz) VESA timing. */
++    kIOTimingIDVESA_1600x1200_65hz   = 282,     /* 1600x1200 (65 Hz) VESA timing. */
++    kIOTimingIDVESA_1600x1200_70hz   = 284,     /* 1600x1200 (70 Hz) VESA timing. */
++    kIOTimingIDVESA_1600x1200_75hz   = 286,     /* 1600x1200 (75 Hz) VESA timing (pixel clock is 189.2 Mhz dot clock). */
++    kIOTimingIDVESA_1600x1200_80hz   = 288,     /* 1600x1200 (80 Hz) VESA timing (pixel clock is 216>? Mhz dot clock) - proposed only. */
++    kIOTimingIDVESA_1600x1200_85hz   = 289,     /* 1600x1200 (85 Hz) VESA timing (pixel clock is 229.5 Mhz dot clock). */
++    kIOTimingIDVESA_1792x1344_60hz   = 296,     /* 1792x1344 (60 Hz) VESA timing (204.75 Mhz dot clock). */
++    kIOTimingIDVESA_1792x1344_75hz   = 298,     /* 1792x1344 (75 Hz) VESA timing (261.75 Mhz dot clock). */
++    kIOTimingIDVESA_1856x1392_60hz   = 300,     /* 1856x1392 (60 Hz) VESA timing (218.25 Mhz dot clock). */
++    kIOTimingIDVESA_1856x1392_75hz   = 302,     /* 1856x1392 (75 Hz) VESA timing (288 Mhz dot clock). */
++    kIOTimingIDVESA_1920x1440_60hz   = 304,     /* 1920x1440 (60 Hz) VESA timing (234 Mhz dot clock). */
++    kIOTimingIDVESA_1920x1440_75hz   = 306,     /* 1920x1440 (75 Hz) VESA timing (297 Mhz dot clock). */
++    kIOTimingIDSMPTE240M_60hz        = 400,     /* 60Hz V, 33.75KHz H, interlaced timing, 16:9 aspect, typical resolution of 1920x1035. */
++    kIOTimingIDFilmRate_48hz         = 410,     /* 48Hz V, 25.20KHz H, non-interlaced timing, typical resolution of 640x480. */
++    kIOTimingIDSony_1600x1024_76hz   = 500,     /* 1600x1024 (76 Hz) Sony timing (pixel clock is 170.447 Mhz dot clock). */
++    kIOTimingIDSony_1920x1080_60hz   = 510,     /* 1920x1080 (60 Hz) Sony timing (pixel clock is 159.84 Mhz dot clock). */
++    kIOTimingIDSony_1920x1080_72hz   = 520,     /* 1920x1080 (72 Hz) Sony timing (pixel clock is 216.023 Mhz dot clock). */
++    kIOTimingIDSony_1920x1200_76hz   = 540,     /* 1900x1200 (76 Hz) Sony timing (pixel clock is 243.20 Mhz dot clock). */
++    kIOTimingIDApple_0x0_0hz_Offline = 550,     /* Indicates that this timing will take the display off-line and remove it from the system. */
++    kIOTimingIDVESA_848x480_60hz     = 570,     /*  848x480 (60 Hz)  VESA timing. */
++    kIOTimingIDVESA_1360x768_60hz    = 590      /* 1360x768 (60 Hz)  VESA timing. */
++};
++
++// framebuffer property keys
++
++#define kIOFramebufferInfoKey           "IOFramebufferInformation"
++
++#define kIOFBWidthKey                   "IOFBWidth"
++#define kIOFBHeightKey                  "IOFBHeight"
++#define kIOFBRefreshRateKey             "IOFBRefreshRate"
++#define kIOFBFlagsKey                   "IOFBFlags"
++#define kIOFBBytesPerRowKey             "IOFBBytesPerRow"
++#define kIOFBBytesPerPlaneKey           "IOFBBytesPerPlane"
++#define kIOFBBitsPerPixelKey            "IOFBBitsPerPixel"
++#define kIOFBComponentCountKey          "IOFBComponentCount"
++#define kIOFBBitsPerComponentKey        "IOFBBitsPerComponent"
++
++#define kIOFBDetailedTimingsKey         "IOFBDetailedTimings"
++#define kIOFBTimingRangeKey             "IOFBTimingRange"
++#define kIOFBScalerInfoKey              "IOFBScalerInfo"
++#define kIOFBCursorInfoKey              "IOFBCursorInfo"
++#define kIOFBHDMIDongleROMKey           "IOFBHDMIDongleROM"
++
++#define kIOFBHostAccessFlagsKey         "IOFBHostAccessFlags"
++
++#define kIOFBMemorySizeKey              "IOFBMemorySize"
++
++#define kIOFBNeedsRefreshKey            "IOFBNeedsRefresh"
++
++#define kIOFBProbeOptionsKey            "IOFBProbeOptions"
++
++#define kIOFBGammaWidthKey              "IOFBGammaWidth"
++#define kIOFBGammaCountKey              "IOFBGammaCount"
++#define kIOFBCLUTDeferKey               "IOFBCLUTDefer"
++
++#define kIOFBDisplayPortConfigurationDataKey    "dpcd-registers"
++        
++// exists on the hibernate progress display device
++#ifndef kIOHibernatePreviewActiveKey
++#define kIOHibernatePreviewActiveKey    "IOHibernatePreviewActive"
++// values for kIOHibernatePreviewActiveKey set by driver
++enum {
++    kIOHibernatePreviewActive  = 0x00000001,
++    kIOHibernatePreviewUpdates = 0x00000002
++};
++#endif
++
++#define kIOHibernateEFIGfxStatusKey    "IOHibernateEFIGfxStatus"
++
++// CFNumber/CFData
++#define kIOFBAVSignalTypeKey            "av-signal-type"
++enum {
++    kIOFBAVSignalTypeUnknown = 0x00000000,
++    kIOFBAVSignalTypeVGA     = 0x00000001,
++    kIOFBAVSignalTypeDVI     = 0x00000002,
++    kIOFBAVSignalTypeHDMI    = 0x00000008,
++    kIOFBAVSignalTypeDP      = 0x00000010,
++};
++
++// kIOFBDisplayPortTrainingAttribute data
++
++struct IOFBDPLinkConfig
++{
++    uint16_t version;		 // 8 bit high (major); 8 bit low (minor)
++    uint8_t  bitRate;		 // same encoding as the spec
++    uint8_t  __reservedA[1]; // reserved set to zero
++	uint16_t t1Time;		 // minimum duration of the t1 pattern (microseconds)
++	uint16_t t2Time;		 // minimum duration of the t2 pattern
++	uint16_t t3Time;		 // minimum duration of the t3 pattern
++	uint8_t  idlePatterns;   // minimum number of idle patterns
++	uint8_t  laneCount;		 // number of lanes in the link
++	uint8_t  voltage;
++	uint8_t  preEmphasis;
++	uint8_t  downspread;
++	uint8_t  scrambler;
++	uint8_t  maxBitRate;	 // same encoding as the bitRate field
++	uint8_t  maxLaneCount;	 // an integer
++	uint8_t  maxDownspread;	 // 0 = Off. 1 = 0.5
++	uint8_t  __reservedB[9];	// reserved set to zero - fix align and provide 8 bytes of padding.
++};
++typedef struct IOFBDPLinkConfig IOFBDPLinkConfig;
++
++enum
++{
++    kIOFBBitRateRBR		= 0x06,		// 1.62 Gbps per lane
++    kIOFBBitRateHBR		= 0x0A,		// 2.70 Gbps per lane
++    kIOFBBitRateHBR2	= 0x14,		// 5.40 Gbps per lane
++};
++
++enum {
++    kIOFBLinkVoltageLevel0	= 0x00,
++    kIOFBLinkVoltageLevel1	= 0x01,
++    kIOFBLinkVoltageLevel2	= 0x02,
++    kIOFBLinkVoltageLevel3	= 0x03
++};
++
++enum
++{
++    kIOFBLinkPreEmphasisLevel0 = 0x00,
++    kIOFBLinkPreEmphasisLevel1 = 0x01,
++    kIOFBLinkPreEmphasisLevel2 = 0x02,
++    kIOFBLinkPreEmphasisLevel3 = 0x03
++};
++
++enum
++{
++    kIOFBLinkDownspreadNone  = 0x0,
++    kIOFBLinkDownspreadMax   = 0x1
++};
++
++enum
++{
++    kIOFBLinkScramblerNormal    = 0x0, // for external displays
++    kIOFBLinkScramblerAlternate = 0x1  // used for eDP
++};
++
++// diagnostic keys
++
++#define kIOFBConfigKey                  "IOFBConfig"
++#define kIOFBModesKey                   "IOFBModes"
++#define kIOFBModeIDKey                  "ID"
++#define kIOFBModeDMKey                  "DM"
++#define kIOFBModeTMKey                  "TM"
++#define kIOFBModeAIDKey                 "AID"
++#define kIOFBModeDFKey                  "DF"
++#define kIOFBModePIKey                  "PI"
++
++// display property keys
++
++#define kIODisplayEDIDKey               "IODisplayEDID"
++#define kIODisplayEDIDOriginalKey       "IODisplayEDIDOriginal"
++#define kIODisplayLocationKey           "IODisplayLocation"             // CFString
++#define kIODisplayConnectFlagsKey       "IODisplayConnectFlags"         // CFNumber
++#define kIODisplayHasBacklightKey       "IODisplayHasBacklight"         // CFBoolean
++#define kIODisplayIsDigitalKey          "IODisplayIsDigital"            // CFBoolean
++#define kDisplayBundleKey               "DisplayBundle"
++
++#define kAppleDisplayTypeKey            "AppleDisplayType"
++#define kAppleSenseKey                  "AppleSense"
++
++#define kIODisplayMCCSVersionKey                "IODisplayMCCSVersion"
++#define kIODisplayTechnologyTypeKey             "IODisplayTechnologyType"
++#define kIODisplayUsageTimeKey                  "IODisplayUsageTime"
++#define kIODisplayFirmwareLevelKey              "IODisplayFirmwareLevel"
++
++enum {
++    kDisplayVendorIDUnknown     = 'unkn',
++    kDisplayProductIDGeneric    = 0x717
++};
++
++#define kDisplayVendorID                "DisplayVendorID"        // CFNumber
++#define kDisplayProductID               "DisplayProductID"       // CFNumber
++#define kDisplaySerialNumber            "DisplaySerialNumber"    // CFNumber
++#define kDisplaySerialString            "DisplaySerialString"    // CFString
++#define kDisplayWeekOfManufacture       "DisplayWeekManufacture" // CFNumber
++#define kDisplayYearOfManufacture       "DisplayYearManufacture" // CFNumber
++
++// CFDictionary of language-locale keys, name values
++// eg. "en"="Color LCD", "en-GB"="Colour LCD"
++#define kDisplayProductName             "DisplayProductName"
++
++// all CFNumber or CFArray of CFNumber (floats)
++#define kDisplayWhitePointX             "DisplayWhitePointX"
++#define kDisplayWhitePointY             "DisplayWhitePointY"
++#define kDisplayRedPointX               "DisplayRedPointX"
++#define kDisplayRedPointY               "DisplayRedPointY"
++#define kDisplayGreenPointX             "DisplayGreenPointX"
++#define kDisplayGreenPointY             "DisplayGreenPointY"
++#define kDisplayBluePointX              "DisplayBluePointX"
++#define kDisplayBluePointY              "DisplayBluePointY"
++#define kDisplayWhiteGamma              "DisplayWhiteGamma"
++#define kDisplayRedGamma                "DisplayRedGamma"
++#define kDisplayGreenGamma              "DisplayGreenGamma"
++#define kDisplayBlueGamma               "DisplayBlueGamma"
++
++// Display gamma
++#define kDisplayGammaChannels           "DisplayGammaChannels"    // CFNumber 1 or 3 channel count
++#define kDisplayGammaEntryCount         "DisplayGammaEntryCount"  // CFNumber 1-based count of entries per channel
++#define kDisplayGammaEntrySize          "DisplayGammaEntrySize"   // CFNumber size in bytes of each table entry
++#define kDisplayGammaTable              "DisplayGammaTable"       // CFData
++
++// CFBoolean
++#define kDisplayBrightnessAffectsGamma  "DisplayBrightnessAffectsGamma"
++#define kDisplayViewAngleAffectsGamma   "DisplayViewAngleAffectsGamma"
++
++// CFData
++#define kDisplayCSProfile               "DisplayCSProfile"
++
++// CFNumber
++#define kDisplayHorizontalImageSize     "DisplayHorizontalImageSize"
++#define kDisplayVerticalImageSize       "DisplayVerticalImageSize"
++
++// Pixel description
++
++// CFBoolean
++#define kDisplayFixedPixelFormat        "DisplayFixedPixelFormat"
++
++enum {
++    kDisplaySubPixelLayoutUndefined     = 0x00000000,
++    kDisplaySubPixelLayoutRGB           = 0x00000001,
++    kDisplaySubPixelLayoutBGR           = 0x00000002,
++    kDisplaySubPixelLayoutQuadGBL       = 0x00000003,
++    kDisplaySubPixelLayoutQuadGBR       = 0x00000004,
++
++    kDisplaySubPixelConfigurationUndefined    = 0x00000000,
++    kDisplaySubPixelConfigurationDelta        = 0x00000001,
++    kDisplaySubPixelConfigurationStripe       = 0x00000002,
++    kDisplaySubPixelConfigurationStripeOffset = 0x00000003,
++    kDisplaySubPixelConfigurationQuad         = 0x00000004,
++
++    kDisplaySubPixelShapeUndefined      = 0x00000000,
++    kDisplaySubPixelShapeRound          = 0x00000001,
++    kDisplaySubPixelShapeSquare         = 0x00000002,
++    kDisplaySubPixelShapeRectangular    = 0x00000003,
++    kDisplaySubPixelShapeOval           = 0x00000004,
++    kDisplaySubPixelShapeElliptical     = 0x00000005
++};
++
++// CFNumbers
++#define kDisplaySubPixelLayout          "DisplaySubPixelLayout"
++#define kDisplaySubPixelConfiguration   "DisplaySubPixelConfiguration"
++#define kDisplaySubPixelShape           "DisplaySubPixelShape"
++
++#define kIODisplayOverrideMatchingKey   "IODisplayOverrideMatching"
++
++// Display parameters
++
++#define kIODisplayParametersKey         "IODisplayParameters"
++#define kIODisplayGUIDKey               "IODisplayGUID"
++
++#define kIODisplayValueKey              "value"
++#define kIODisplayMinValueKey           "min"
++#define kIODisplayMaxValueKey           "max"
++
++#define kIODisplayBrightnessProbeKey        "brightness-probe"
++#define kIODisplayLinearBrightnessProbeKey  "linear-brightness-probe"
++#define kIODisplayBrightnessKey             "brightness"
++#define kIODisplayLinearBrightnessKey       "linear-brightness"
++#define kIODisplayUsableLinearBrightnessKey "usable-linear-brightness"
++#define kIODisplayBrightnessFadeKey         "brightness-fade"
++#define kIODisplayContrastKey               "contrast"
++#define kIODisplayHorizontalPositionKey     "horizontal-position"
++#define kIODisplayHorizontalSizeKey     	"horizontal-size"
++#define kIODisplayVerticalPositionKey   	"vertical-position"
++#define kIODisplayVerticalSizeKey           "vertical-size"
++#define kIODisplayTrapezoidKey              "trapezoid"
++#define kIODisplayPincushionKey             "pincushion"
++#define kIODisplayParallelogramKey          "parallelogram"
++#define kIODisplayRotationKey               "rotation"
++#define kIODisplayTheatreModeKey            "theatre-mode"
++#define kIODisplayTheatreModeWindowKey      "theatre-mode-window"
++#define kIODisplayOverscanKey               "oscn"
++#define kIODisplayVideoBestKey              "vbst"
++
++#define kIODisplaySpeakerVolumeKey              "speaker-volume"
++#define kIODisplaySpeakerSelectKey              "speaker-select"
++#define kIODisplayMicrophoneVolumeKey           "microphone-volume"
++#define kIODisplayAmbientLightSensorKey         "ambient-light-sensor"
++#define kIODisplayAudioMuteAndScreenBlankKey    "audio-mute-and-screen-blank"
++#define kIODisplayAudioTrebleKey                "audio-treble"
++#define kIODisplayAudioBassKey                  "audio-bass"
++#define kIODisplayAudioBalanceLRKey             "audio-balance-LR"
++#define kIODisplayAudioProcessorModeKey         "audio-processor-mode"
++#define kIODisplayPowerModeKey                  "power-mode"
++#define kIODisplayManufacturerSpecificKey       "manufacturer-specific"
++
++#define kIODisplayPowerStateKey       			"dsyp"
++
++#define kIODisplayControllerIDKey				"IODisplayControllerID"
++#define kIODisplayCapabilityStringKey       	"IODisplayCapabilityString"
++
++#define kIODisplayRedGammaScaleKey      "rgsc"
++#define kIODisplayGreenGammaScaleKey    "ggsc"
++#define kIODisplayBlueGammaScaleKey     "bgsc"
++#define kIODisplayGammaScaleKey         "gsc "
++
++#define kIODisplayParametersCommitKey   "commit"
++#define kIODisplayParametersDefaultKey  "defaults"
++#define kIODisplayParametersFlushKey    "flush"
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* ! _IOKIT_IOGRAPHICSTYPES_H */
+diff --git a/package/touch/compat/HIDDriverKit/IOHIDDevice.h b/package/touch/compat/HIDDriverKit/IOHIDDevice.h
+new file mode 100644
+index 0000000..f27dc39
+--- /dev/null
++++ b/package/touch/compat/HIDDriverKit/IOHIDDevice.h
+@@ -0,0 +1,454 @@
++/* iig(DriverKit-440) generated from IOHIDDevice.iig */
++
++/* IOHIDDevice.iig:1-44 */
++/*
++ * Copyright (c) 2018-2019 Apple Inc. All rights reserved.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. The rights granted to you under the License
++ * may not be used to create, or enable the creation or redistribution of,
++ * unlawful or unlicensed copies of an Apple operating system, or to
++ * circumvent, violate, or enable the circumvention or violation of, any
++ * terms of an Apple operating system software license agreement.
++ *
++ * Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
++ */
++
++#if !__IIG
++#if KERNEL
++#include <IOKit/hid/IOHIDDevice.h>
++#endif
++#endif
++
++#ifndef _HIDDRIVERKIT_IOHIDDEVICE_H
++#define _HIDDRIVERKIT_IOHIDDEVICE_H
++
++#include <DriverKit/OSAction.h>  /* .iig include */
++#include <DriverKit/IOService.h>  /* .iig include */
++#include <HIDDriverKit/IOHIDDeviceTypes.h>
++#include <DriverKit/IOTypes.h>
++
++class IOMemoryDescriptor;
++
++/* source class IOHIDDevice IOHIDDevice.iig:45-131 */
++
++#if __DOCUMENTATION__
++#define KERNEL IIG_KERNEL
++
++class KERNEL IOHIDDevice : public IOService
++{
++
++public:
++
++    /*!
++     * @function handleReport
++     * @abstract Handle an asynchronous report received from the HID device.
++     * @param report A memory descriptor that describes the report.
++     * @param reportType The type of report.
++     * @param options Options to specify the request. No options are
++     * currently defined, and the default value is 0.
++     * @result kIOReturnSuccess on success, or an error return otherwise.
++     */
++
++    virtual kern_return_t handleReport(uint64_t                  timestamp,
++                                       IOMemoryDescriptor        *report,
++                                       uint32_t                  reportLength,
++                                       IOHIDReportType           reportType = kIOHIDReportTypeInput,
++                                       IOOptionBits              options    = 0) LOCALONLY __attribute__((availability(driverkit, introduced=19.0)));
++
++
++    
++    /*!
++     * @function getReport
++     * @abstract Get a report from the HID device.
++     * @param report A memory descriptor that describes the memory to store
++     * the report read from the HID device.
++     * @param reportType The report type.
++     * @param options The lower 8 bits will represent the Report ID.  The
++     * other 24 bits are options to specify the request.
++     * @param completionTimeout Specifies an amount of time (in ms) after which
++     * the command will be aborted if the entire command has not been completed.
++     * @param action OSAction to call CompleteReport when request completes.
++     * @result kIOReturnSuccess on success, or an error return otherwise.
++     */
++    
++    virtual kern_return_t getReport(IOMemoryDescriptor      * report,
++                                    IOHIDReportType         reportType,
++                                    IOOptionBits            options,
++                                    uint32_t                completionTimeout,
++                                    OSAction                * action) LOCALONLY __attribute__((availability(driverkit, introduced=19.0)));
++    
++    
++    /*!
++     * @function setReport
++     * @abstract Send a report to the HID device.
++     * @param report A memory descriptor that describes the report to send
++     * to the HID device.
++     * @param reportType The report type.
++     * @param options The lower 8 bits will represent the Report ID.  The
++     * other 24 bits are options to specify the request.
++     * @param completionTimeout Specifies an amount of time (in ms) after which
++     * the command will be aborted if the entire command has not been completed.
++     * @param action OSAction to call CompleteReport when request completes.
++     * @result kIOReturnSuccess on success, or an error return otherwise.
++     */
++    
++    virtual kern_return_t setReport(IOMemoryDescriptor      * report,
++                                    IOHIDReportType         reportType,
++                                    IOOptionBits            options,
++                                    uint32_t                completionTimeout,
++                                    OSAction                * action) LOCALONLY __attribute__((availability(driverkit, introduced=19.0)));
++
++    
++protected:
++
++    /*!
++     * @brief       Complete async requests made with GetReport/SetReport
++     * @discussion  method should be called upon completion of GetReport/SetReport.
++     * @param       action   passed to GetReport/SetReport.
++     * @param       status   status of the completion.
++     * @param       actualByteCount   used buffer size of the buffer submitted with SetReport/GetReport.
++     * @return      none
++     */
++
++    virtual void  CompleteReport (OSAction            * action TARGET,
++                                  IOReturn            status,
++                                  uint32_t            actualByteCount) LOCAL __attribute__((availability(driverkit, introduced=19.0))) = 0;
++
++    
++
++    virtual void setProperty (OSObject * key, OSObject * value) LOCALONLY __attribute__((availability(driverkit, introduced=19.0)));
++    
++
++public:
++  
++};
++
++#undef KERNEL
++#else /* __DOCUMENTATION__ */
++
++/* generated class IOHIDDevice IOHIDDevice.iig:45-131 */
++
++#define IOHIDDevice__SetProperty_ID            0xa6ee936a6065f6baULL
++#define IOHIDDevice__HandleReport_ID            0xad138a788e1f3247ULL
++#define IOHIDDevice__ProcessReport_ID            0xd539b835ea14880fULL
++#define IOHIDDevice__CompleteReport_ID            0xdc4ef5129e3a9d08ULL
++#define IOHIDDevice__Start_ID            0xd844e4e02f7103bbULL
++#define IOHIDDevice_CompleteReport_ID            0xf2d80ecf6d8c6cb5ULL
++
++#define IOHIDDevice__SetProperty_Args \
++        IOBufferMemoryDescriptor * serialization
++
++#define IOHIDDevice__HandleReport_Args \
++        uint64_t timestamp, \
++        IOMemoryDescriptor * report, \
++        uint32_t reportLength, \
++        IOHIDReportType reportType, \
++        IOOptionBits options
++
++#define IOHIDDevice__ProcessReport_Args \
++        HIDReportCommandType command, \
++        IOMemoryDescriptor * report, \
++        IOHIDReportType reportType, \
++        IOOptionBits options, \
++        uint32_t completionTimeout, \
++        OSAction * action
++
++#define IOHIDDevice__CompleteReport_Args \
++        OSAction * action, \
++        IOReturn status, \
++        uint32_t actualByteCount
++
++#define IOHIDDevice__Start_Args \
++        IOService * provider
++
++#define IOHIDDevice_CompleteReport_Args \
++        OSAction * action, \
++        IOReturn status, \
++        uint32_t actualByteCount
++
++#define IOHIDDevice_Methods \
++\
++public:\
++\
++    virtual kern_return_t\
++    Dispatch(const IORPC rpc) APPLE_KEXT_OVERRIDE;\
++\
++    static kern_return_t\
++    _Dispatch(IOHIDDevice * self, const IORPC rpc);\
++\
++    void\
++    _SetProperty(\
++        IOBufferMemoryDescriptor * serialization,\
++        OSDispatchMethod supermethod = NULL);\
++\
++    kern_return_t\
++    _HandleReport(\
++        uint64_t timestamp,\
++        IOMemoryDescriptor * report,\
++        uint32_t reportLength,\
++        IOHIDReportType reportType,\
++        IOOptionBits options,\
++        OSDispatchMethod supermethod = NULL);\
++\
++    void\
++    _ProcessReport(\
++        HIDReportCommandType command,\
++        IOMemoryDescriptor * report,\
++        IOHIDReportType reportType,\
++        IOOptionBits options,\
++        uint32_t completionTimeout,\
++        OSAction * action,\
++        OSDispatchMethod supermethod = NULL);\
++\
++    kern_return_t\
++    CreateAction_CompleteReport(size_t referenceSize, OSAction ** action);\
++\
++    kern_return_t\
++    _Start(\
++        IOService * provider,\
++        OSDispatchMethod supermethod = NULL);\
++\
++    void\
++    CompleteReport(\
++        OSAction * action,\
++        IOReturn status,\
++        uint32_t actualByteCount,\
++        OSDispatchMethod supermethod = NULL) __attribute__((availability(driverkit,introduced=19.0)));\
++\
++\
++protected:\
++    /* _Impl methods */\
++\
++    void\
++    _SetProperty_Impl(IOHIDDevice__SetProperty_Args);\
++\
++    void\
++    _ProcessReport_Impl(IOHIDDevice__ProcessReport_Args);\
++\
++\
++public:\
++    /* _Invoke methods */\
++\
++    typedef void (*_SetProperty_Handler)(OSMetaClassBase * target, IOHIDDevice__SetProperty_Args);\
++    static kern_return_t\
++    _SetProperty_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        _SetProperty_Handler func);\
++\
++    typedef kern_return_t (*_HandleReport_Handler)(OSMetaClassBase * target, IOHIDDevice__HandleReport_Args);\
++    static kern_return_t\
++    _HandleReport_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        _HandleReport_Handler func);\
++\
++    typedef void (*_ProcessReport_Handler)(OSMetaClassBase * target, IOHIDDevice__ProcessReport_Args);\
++    static kern_return_t\
++    _ProcessReport_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        _ProcessReport_Handler func);\
++\
++    typedef kern_return_t (*_Start_Handler)(OSMetaClassBase * target, IOHIDDevice__Start_Args);\
++    static kern_return_t\
++    _Start_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        _Start_Handler func);\
++\
++    typedef void (*CompleteReport_Handler)(OSMetaClassBase * target, IOHIDDevice_CompleteReport_Args);\
++    static kern_return_t\
++    CompleteReport_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        CompleteReport_Handler func,\
++        const OSMetaClass * targetActionClass);\
++\
++    static kern_return_t\
++    CompleteReport_Invoke(const IORPC rpc,\
++        OSMetaClassBase * target,\
++        CompleteReport_Handler func);\
++\
++
++
++#define IOHIDDevice_KernelMethods \
++\
++protected:\
++    /* _Impl methods */\
++\
++    kern_return_t\
++    _HandleReport_Impl(IOHIDDevice__HandleReport_Args);\
++\
++    void\
++    _CompleteReport_Impl(IOHIDDevice__CompleteReport_Args);\
++\
++    kern_return_t\
++    _Start_Impl(IOHIDDevice__Start_Args);\
++\
++
++
++#define IOHIDDevice_VirtualMethods \
++\
++public:\
++\
++    virtual kern_return_t\
++    handleReport(\
++        uint64_t timestamp,\
++        IOMemoryDescriptor * report,\
++        uint32_t reportLength,\
++        IOHIDReportType reportType,\
++        IOOptionBits options) __attribute__((availability(driverkit,introduced=19.0))) APPLE_KEXT_OVERRIDE;\
++\
++    virtual kern_return_t\
++    getReport(\
++        IOMemoryDescriptor * report,\
++        IOHIDReportType reportType,\
++        IOOptionBits options,\
++        uint32_t completionTimeout,\
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0))) APPLE_KEXT_OVERRIDE;\
++\
++    virtual kern_return_t\
++    setReport(\
++        IOMemoryDescriptor * report,\
++        IOHIDReportType reportType,\
++        IOOptionBits options,\
++        uint32_t completionTimeout,\
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0))) APPLE_KEXT_OVERRIDE;\
++\
++    virtual void\
++    setProperty(\
++        OSObject * key,\
++        OSObject * value) __attribute__((availability(driverkit,introduced=19.0))) APPLE_KEXT_OVERRIDE;\
++\
++
++
++#if !KERNEL
++
++extern OSMetaClass          * gIOHIDDeviceMetaClass;
++extern const OSClassLoadInformation IOHIDDevice_Class;
++
++class IOHIDDeviceMetaClass : public OSMetaClass
++{
++public:
++    virtual kern_return_t
++    New(OSObject * instance) override;
++    virtual kern_return_t
++    Dispatch(const IORPC rpc) override;
++};
++
++#endif /* !KERNEL */
++
++#if !KERNEL
++
++class  IOHIDDeviceInterface : public OSInterface
++{
++public:
++    virtual kern_return_t
++    handleReport(uint64_t timestamp,
++        IOMemoryDescriptor * report,
++        uint32_t reportLength,
++        IOHIDReportType reportType,
++        IOOptionBits options) __attribute__((availability(driverkit,introduced=19.0))) = 0;
++
++    virtual kern_return_t
++    getReport(IOMemoryDescriptor * report,
++        IOHIDReportType reportType,
++        IOOptionBits options,
++        uint32_t completionTimeout,
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0))) = 0;
++
++    virtual kern_return_t
++    setReport(IOMemoryDescriptor * report,
++        IOHIDReportType reportType,
++        IOOptionBits options,
++        uint32_t completionTimeout,
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0))) = 0;
++
++    virtual void
++    setProperty(OSObject * key,
++        OSObject * value) __attribute__((availability(driverkit,introduced=19.0))) = 0;
++
++    kern_return_t
++    handleReport_Call(uint64_t timestamp,
++        IOMemoryDescriptor * report,
++        uint32_t reportLength,
++        IOHIDReportType reportType,
++        IOOptionBits options) __attribute__((availability(driverkit,introduced=19.0)))  { return handleReport(timestamp, report, reportLength, reportType, options); };\
++
++    kern_return_t
++    getReport_Call(IOMemoryDescriptor * report,
++        IOHIDReportType reportType,
++        IOOptionBits options,
++        uint32_t completionTimeout,
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0)))  { return getReport(report, reportType, options, completionTimeout, action); };\
++
++    kern_return_t
++    setReport_Call(IOMemoryDescriptor * report,
++        IOHIDReportType reportType,
++        IOOptionBits options,
++        uint32_t completionTimeout,
++        OSAction * action) __attribute__((availability(driverkit,introduced=19.0)))  { return setReport(report, reportType, options, completionTimeout, action); };\
++
++    void
++    setProperty_Call(OSObject * key,
++        OSObject * value) __attribute__((availability(driverkit,introduced=19.0)))  { return setProperty(key, value); };\
++
++};
++
++struct IOHIDDevice_IVars;
++struct IOHIDDevice_LocalIVars;
++
++class IOHIDDevice : public IOService, public IOHIDDeviceInterface
++{
++#if !KERNEL
++    friend class IOHIDDeviceMetaClass;
++#endif /* !KERNEL */
++
++#if !KERNEL
++public:
++#ifdef IOHIDDevice_DECLARE_IVARS
++IOHIDDevice_DECLARE_IVARS
++#else /* IOHIDDevice_DECLARE_IVARS */
++    union
++    {
++        IOHIDDevice_IVars * ivars;
++        IOHIDDevice_LocalIVars * lvars;
++    };
++#endif /* IOHIDDevice_DECLARE_IVARS */
++#endif /* !KERNEL */
++
++#if !KERNEL
++    static OSMetaClass *
++    sGetMetaClass() { return gIOHIDDeviceMetaClass; };
++#endif /* KERNEL */
++
++    using super = IOService;
++
++#if !KERNEL
++    IOHIDDevice_Methods
++    IOHIDDevice_VirtualMethods
++#endif /* !KERNEL */
++
++};
++#endif /* !KERNEL */
++
++
++#endif /* !__DOCUMENTATION__ */
++
++
++/* IOHIDDevice.iig:188- */
++
++
++#endif /* ! _HIDDRIVERKIT_IOHIDDEVICE_H */
+diff --git a/package/touch/compat/HIDDriverKit/IOHIDDeviceTypes.h b/package/touch/compat/HIDDriverKit/IOHIDDeviceTypes.h
+new file mode 100644
+index 0000000..614af05
+--- /dev/null
++++ b/package/touch/compat/HIDDriverKit/IOHIDDeviceTypes.h
+@@ -0,0 +1,304 @@
++/*
++ *
++ * @APPLE_LICENSE_HEADER_START@
++ *
++ * Copyright (c) 2019 Apple Computer, Inc.  All Rights Reserved.
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this
++ * file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_LICENSE_HEADER_END@
++ */
++
++#ifndef IOHIDDeviceTypes_h
++#define IOHIDDeviceTypes_h
++
++#include <TargetConditionals.h>
++
++#if TARGET_OS_DRIVERKIT
++#include <DriverKit/IOTypes.h>
++#include <DriverKit/IOReturn.h>
++#else
++#include <IOKit/IOReturn.h>
++#include <IOKit/IOTypes.h>
++#endif // TARGET_OS_DRIVERKIT
++
++/*!
++ * @typedef IOHIDReportType
++ *
++ * @abstract
++ * Describes different type of HID reports.
++ */
++enum IOHIDReportType {
++    kIOHIDReportTypeInput = 0,
++    kIOHIDReportTypeOutput,
++    kIOHIDReportTypeFeature,
++    kIOHIDReportTypeCount
++};
++typedef enum IOHIDReportType IOHIDReportType;
++
++/*!
++ * @typedef IOHIDElementCommitDirection
++ *
++ * @abstract
++ * Commit direction passed in to the commit() function of an IOHIDElement.
++ *
++ * @field kIOHIDElementCommitDirectionIn
++ * Passing in kIOHIDElementCommitDirectionIn will issue a getReport call to the
++ * device, and the element  will be updated with the value retrieved by the
++ * device. The value can be accessed via the getValue() or getDataValue()
++ * functions.
++ *
++ * @field kIOHIDElementCommitDirectionOut
++ * Passing in kIOHIDElementCommitDirectionOut will issue a setReport call to the
++ * device. Before issuing this call, the desired value should be set on the
++ * element with the setValue() or setDataValue() functions.
++ */
++typedef enum {
++    kIOHIDElementCommitDirectionIn,
++    kIOHIDElementCommitDirectionOut
++} IOHIDElementCommitDirection;
++
++/*!
++ * @typedef IOHIDElementCookie
++ *
++ * @abstract
++ * Abstract data type used as a unique identifier for an element.
++ */
++typedef uint32_t IOHIDElementCookie;
++
++/*!
++ * @typedef IOHIDElementType
++ *
++ * @abstract
++ * Describes different types of HID elements.
++ *
++ * @discussion
++ * Used by the IOHIDFamily to identify the type of element processed.
++ * Represented by the key kIOHIDElementTypeKey in the dictionary describing the
++ * element.
++ *
++ * @field kIOHIDElementTypeInput_Misc
++ * Misc input data field or varying size.
++ *
++ * @field kIOHIDElementTypeInput_Button
++ * One bit input data field.
++ *
++ * @field kIOHIDElementTypeInput_Axis
++ * Input data field used to represent an axis.
++ *
++ * @field kIOHIDElementTypeInput_ScanCodes
++ * Input data field used to represent a scan code or usage selector.
++ *
++ * @field kIOHIDElementTypeInput_NULL
++ * Input data field used to represent the end of an input report when receiving
++ * input elements.
++ *
++ * @field kIOHIDElementTypeOutput
++ * Used to represent an output data field in a report.
++ *
++ * @field kIOHIDElementTypeFeature
++ * Describes input and output elements not intended for consumption by the end
++ * user.
++ *
++ * @field kIOHIDElementTypeCollection
++ * Element used to identify a relationship between two or more elements.
++ */
++enum IOHIDElementType {
++    kIOHIDElementTypeInput_Misc        = 1,
++    kIOHIDElementTypeInput_Button      = 2,
++    kIOHIDElementTypeInput_Axis        = 3,
++    kIOHIDElementTypeInput_ScanCodes   = 4,
++    kIOHIDElementTypeInput_NULL        = 5,
++    kIOHIDElementTypeOutput            = 129,
++    kIOHIDElementTypeFeature           = 257,
++    kIOHIDElementTypeCollection        = 513
++};
++typedef enum IOHIDElementType IOHIDElementType;
++
++enum {
++    kIOHIDElementFlagsConstantMask        = 0x0001,
++    kIOHIDElementFlagsVariableMask        = 0x0002,
++    kIOHIDElementFlagsRelativeMask        = 0x0004,
++    kIOHIDElementFlagsWrapMask            = 0x0008,
++    kIOHIDElementFlagsNonLinearMask       = 0x0010,
++    kIOHIDElementFlagsNoPreferredMask     = 0x0020,
++    kIOHIDElementFlagsNullStateMask       = 0x0040,
++    kIOHIDElementFlagsVolativeMask        = 0x0080,
++    kIOHIDElementFlagsBufferedByteMask    = 0x0100
++};
++typedef uint32_t IOHIDElementFlags;
++
++/*!
++ * @typedef IOHIDElementCollectionType
++ *
++ * @abstract
++ * Describes different types of HID collections.
++ *
++ * @discussion
++ * Collections identify a relationship between two or more elements.
++ *
++ * @field kIOHIDElementCollectionTypePhysical
++ * Used for a set of data items that represent data points collected at one
++ * geometric point.
++ *
++ * @field kIOHIDElementCollectionTypeApplication
++ * Identifies item groups serving different purposes in a single device.
++ *
++ * @field kIOHIDElementCollectionTypeLogical
++ * Used when a set of data items form a composite data structure.
++ *
++ * @field kIOHIDElementCollectionTypeReport
++ * Wraps all the fields in a report.
++ *
++ * @field kIOHIDElementCollectionTypeNamedArray
++ * Contains an array of selector usages.
++ *
++ * @field kIOHIDElementCollectionTypeUsageSwitch
++ * Modifies the meaning of the usage it contains.
++ *
++ * @field kIOHIDElementCollectionTypeUsageModifier
++ * Modifies the meaning of the usage attached to the encompassing collection.
++ */
++enum IOHIDElementCollectionType{
++    kIOHIDElementCollectionTypePhysical    = 0x00,
++    kIOHIDElementCollectionTypeApplication,
++    kIOHIDElementCollectionTypeLogical,
++    kIOHIDElementCollectionTypeReport,
++    kIOHIDElementCollectionTypeNamedArray,
++    kIOHIDElementCollectionTypeUsageSwitch,
++    kIOHIDElementCollectionTypeUsageModifier
++};
++typedef enum IOHIDElementCollectionType IOHIDElementCollectionType;
++
++/*!
++ * @typedef IOHIDValueScaleType
++ *
++ * @abstract
++ * Describes different types of scaling that can be performed on element values.
++ *
++ * @field kIOHIDValueScaleTypeCalibrated
++ * Type for value that is scaled with respect to the calibration properties.
++ *
++ * @field kIOHIDValueScaleTypePhysical
++ * Type for value that is scaled with respect to the physical min and physical
++ * max of the element.
++ *
++ * @field kIOHIDValueScaleTypeExponent
++ * Type for value that is scaled with respect to the element's unit exponent.
++ */
++enum {
++    kIOHIDValueScaleTypeCalibrated,
++    kIOHIDValueScaleTypePhysical,
++    kIOHIDValueScaleTypeExponent
++};
++typedef uint32_t IOHIDValueScaleType;
++
++/*!
++ * @typedef IOHIDValueOptions
++ *
++ * @abstract
++ * Describes options for gathering element values.
++ *
++ * @field kIOHIDValueOptionsFlagRelativeSimple
++ * Compares against previous value
++ *
++ * @field kIOHIDValueOptionsUpdateElementValues
++ * Generates a get report before reading the element value when getting an element.
++ * Generates a set report with the passed value, even if it did not change, to the device when setting a value.
++ */
++enum {
++    kIOHIDValueOptionsFlagRelativeSimple    = (1<<0),
++    kIOHIDValueOptionsFlagPrevious          = (1<<1),
++    kIOHIDValueOptionsUpdateElementValues   = (1<<2)
++};
++typedef uint32_t IOHIDValueOptions;
++
++/*!
++ * @typedef IOHIDCompletionAction
++ *
++ * @abstract Function called when set/get report completes
++ *
++ * @param target
++ * The target specified in the IOHIDCompletion struct.
++ *
++ * @param parameter
++ * The parameter specified in the IOHIDCompletion struct.
++ *
++ * @param status
++ * Completion status
++ */
++typedef void (*IOHIDCompletionAction)(void *target,
++                                      void *parameter,
++                                      IOReturn status,
++                                      uint32_t bufferSizeRemaining);
++
++/*!
++ * @typedef IOHIDCompletion
++ *
++ * @abstract
++ * Struct specifying action to perform when set/get report completes.
++ *
++ * @var target
++ * The target to pass to the action function.
++ *
++ * @var action
++ * The function to call.
++ *
++ * @var parameter
++ * The parameter to pass to the action function.
++ */
++typedef struct IOHIDCompletion {
++    void *target;
++    IOHIDCompletionAction action;
++    void *parameter;
++} IOHIDCompletion;
++
++/*!
++ * @abstract
++ * Option bits for IOHIDDevice::handleReport, IOHIDDevice::getReport, and
++ * IOHIDDevice::setReport
++ *
++ * @field kIOHIDReportOptionNotInterrupt
++ * Tells method that the report passed was not interrupt driven.
++ */
++enum
++{
++    kIOHIDReportOptionNotInterrupt      = 0x100,
++    kIOHIDReportOptionVariableSize      = 0x200
++};
++
++/*!
++ * @typedef HIDReportCommandType
++ *
++ * @abstract
++ * Type of the report command for DriverKit driver
++ */
++typedef enum {
++    kIOHIDReportCommandSetReport,
++    kIOHIDReportCommandGetReport
++} HIDReportCommandType;
++
++/*!
++ * @typedef kIOHIDDeviceXXXAsyncRequestTimeout
++ *
++ * @abstract
++ * The default, minimum and maximum timeout values in ms for async device requests.
++ */
++#define kIOHIDDeviceDefaultAsyncRequestTimeout 1000ULL
++#define kIOHIDDeviceMinAsyncRequestTimeout     50ULL
++#define kIOHIDDeviceMaxAsyncRequestTimeout     1200000ULL
++
++#endif /* IOHIDDeviceTypes_h */

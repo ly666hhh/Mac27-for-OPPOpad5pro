@@ -707,7 +707,7 @@
 +  *MemoryDescriptorCount = ARRAY_SIZE (gMemoryDescriptor);
 +}
 --- UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c.orig.bak	2026-12-19 13:58:36.740329281 +0800
-+++ UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c	2026-12-19 14:55:10.728228440 +0800
++++ UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c	2026-12-19 18:31:22.530040651 +0800
 @@ -12,6 +12,8 @@
  #include <Library/HobLib.h>
  #include <Library/MemoryAllocationLib.h>
@@ -970,7 +970,7 @@
 +
 +  // 1) Fast path: BootShim_V5 placed UNXNFAT1 in Payload_RAM (0xAF0000000)
 +  if (CompareMem ((CONST VOID *)(UINTN)0xAF0000000ULL, "UNXNFAT1", 8) == 0) {
-+    PublishRange (0xAF0000000ULL, 0xAF0000000ULL + 0x026435C0ULL, L"PAYRAM");
++    PublishRange (0xAF0000000ULL, 0xAF0000000ULL + 0x04000000ULL, L"PAYRAM");
 +    return EFI_SUCCESS;
 +  }
  

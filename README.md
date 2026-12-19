@@ -22,8 +22,10 @@ OPPO Pad 5 Pro（`OPD2511` / `OP6546L1`，12 GB RAM + 256 GB UFS 4.1，Qualcomm 
 - [x] **Phase 2–5 离线构建 + Stage-3 真机首启零 Panic 跑通（V12 实机验证）**：
   - 修复 4 处 Linux `arm64e` XNU 交叉编译与 256 GB 适配根因（`-fptrauth-function-pointer-type-discrimination`、`iig`/`OSMetaClass.h` 成员函数指针 `ptrauth_auth_and_resign` 重签、`AAPL,phandle`、256 GB `OPD_RAWDUMP_LAST_LBA`）。
   - 真机验证 `Darwin Kernel Version 25.5.0`（macOS 27.3 `26C5035r`，`arm64e`）在 OPPO Pad 5 Pro 上 **零 Panic 完整跑通**至 `APFS v3200.60.7`、`ASP/AMFI/Sandbox` 与 `Waiting on IOMedia`（等待 `sda16` 根分区）；`rawdump` `OPD2513LOG01` 持久日志与 PSCI 自动回安卓 `_b` 全闭环验证通过。详见 `docs/STAGE3_BRINGUP_REPORT.md`。
-- [ ] **Phase 6 完整外设版 `iceland_macos_defconfig` 编译**：补齐 archive-11/12 依赖并打通 Adreno 840 GPU、显示、触控、Wi-Fi/蓝牙与 256 GB 动态 `sda16` GPT 支持（详见 `docs/OPD2511_macOS_Phase6_完整外设内核编译指导书.md`）。
-- [ ] **Phase 7 双系统分区与 macOS 27.3 安装**：通过 macOS runner 生成 `Data` 种子，备份安卓 `/data`，划出 `sda16`（`unixnu`，80–100 GiB）写入 APFS 系统并进入 macOS 27.3 桌面。
+- [x] **Phase 6 完整外设版 `iceland_macos_defconfig` 编译与真机首测零 Panic 通过（V2 实机验证）**：
+  - 补齐 `IOGraphicsTypes.h` / `HIDDriverKit/IOHIDDevice.h`、交叉编译 128 个 `Ath12kWifi` 对象、接入本机 Adreno 840 固件校验、移除 `libBringupStubs.a`、实现 256 GB/512 GB 动态 `sda16` GPT 写保护、将 `UniXNURamDiskDxe` `PAYRAM` 窗口扩展至 64 MiB。
+  - 真机验证 `OPD2511-Phase6-V2.img` 零 Panic 跑通 8 核 + `SoftwareAES` + `PSCI` + `SC8547D` 实时电池/快充遥测（`vbus=5051mV vbat=4423mV`）+ `APFS v3288.60.7` + `ASP`，平稳等待 `sda16` 根分区（详见 `docs/PHASE6_REPORT.md`）。
+- [ ] **Phase 7 双系统分区与 macOS 27.3 安装**：通过 GitHub Actions macOS runner 生成 `Data` 种子与 `runtime`/`gpu-addon`，WSL2 组装 `userdata` 镜像，备份安卓 `/data` 后划出 `sda16`（`unixnu`，80–100 GiB）写入系统并进入 macOS 27.3 桌面。
 
 ## 目录结构
 

@@ -1,0 +1,117 @@
+diff --git a/scripts/build-ath12k-wifi.py b/scripts/build-ath12k-wifi.py
+index acc8ffc..5c36a83 100644
+--- a/scripts/build-ath12k-wifi.py
++++ b/scripts/build-ath12k-wifi.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """Compile the WiFi module (Ath12kWifi) to kernel objects for the board build. Usage: build-ath12k-wifi.py <module dir> <output dir>
+ Prints one line "OBJ <path>" per object. The module fetches its pinned public sources with tools/fetch-sources.sh and lays out its generated include trees with tools/prepare.sh first."""
+-import hashlib, json, shlex, shutil, subprocess, sys
++import hashlib, json, os, shlex, shutil, subprocess, sys
+ from concurrent.futures import ThreadPoolExecutor
+ from pathlib import Path
+ sys.path.insert(0, str(Path(__file__).resolve().parent))
+@@ -13,9 +13,14 @@ out.mkdir(parents=True, exist_ok=True)
+ (out / 'build-report.json').unlink(missing_ok=True)
+ raw = out / 'raw'
+ raw.mkdir(exist_ok=True)
+-subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, stdout=subprocess.DEVNULL)
++if not os.environ.get('ATH12K_SKIP_FETCH'):
++    subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, stdout=subprocess.DEVNULL)
+ subprocess.run(['bash', str(module / 'tools/prepare.sh')], check=True, stdout=subprocess.DEVNULL)
+-clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
++if sys.platform == 'darwin':
++    clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
++else:
++    # Linux/WSL: the pinned LLVM 24 cross compiler from scripts/linux/setup-toolchain.py.
++    clang = os.environ.get('ATH12K_CLANG', '/opt/unixnu-linux/llvm/bin/clang')
+ resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
+ flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
+          '-fno-stack-protector', '-Wno-incompatible-pointer-types', '-Wno-error', '-fno-delete-null-pointer-checks', '-mgeneral-regs-only', '-momit-leaf-frame-pointer', '-std=gnu11', '-w',
+@@ -25,6 +30,8 @@ flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-bu
+          '-nostdinc', '-isystem', str(module / 'shim/libc'), '-isystem', resource, '-include', 'lx_pci.h',
+          '-I', str(module / 'shim/include'), '-I', str(module / 'include'), '-I', str(module / 'out/pinned'), '-I', str(module / 'src')]
+ flags += ['-I', str(module / 'out')]
++if TRIPLE.startswith('arm64e-'):
++    flags.insert(2, '-fptrauth-function-pointer-type-discrimination')
+ trees = {'ath12k': ['-I', str(module / 'out/ath12k-src'), '-I', str(module / 'out/ath12k-src/wifi7')],
+          'mhi': ['-I', str(module / 'out/mhi-src')], 'qmi': ['-I', str(module / 'out/os-src')]}
+ trees.update({name: ['-I', str(module / 'out' / name)] for name in ('mac80211', 'cfg80211')})
+@@ -100,7 +107,10 @@ keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_aw
+ keep.add('_nw_wifi_set_platform')
+ objs = [o for _, o, _ in jobs]
+ names = set()
+-llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
++if sys.platform == 'darwin':
++    llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
++else:
++    llvm = Path(os.environ.get('ATH12K_LLVM_BIN', '/usr/bin'))
+ for o in raw_objects:
+     r = subprocess.run([str(llvm / 'llvm-nm'), '-g', '--defined-only', str(o)], check=True, capture_output=True, text=True)
+     for line in r.stdout.splitlines():
+diff --git a/tools/apply-ath12k-patches.py b/tools/apply-ath12k-patches.py
+index 67bb306..31b4a71 100644
+--- a/tools/apply-ath12k-patches.py
++++ b/tools/apply-ath12k-patches.py
+@@ -39,7 +39,11 @@ for name, targets in patches:
+         if destination.is_symlink():
+             destination.unlink()
+             destination.write_bytes(inputs[target])
+-    subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(patch)], cwd=tree, check=True)
++    check = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-p1", str(patch)], cwd=tree)
++    if check.returncode == 0:
++        subprocess.run(["git", "apply", "--whitespace=nowarn", "-p1", str(patch)], cwd=tree, check=True)
++    else:
++        subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(patch)], cwd=tree, check=True)
+     for target in targets:
+         original = root / "deps/linux/drivers/net/wireless/ath/ath12k" / target
+         records.append({"patch": name, "target": target,
+diff --git a/tools/fetch-sources.py b/tools/fetch-sources.py
+index f8c724e..8029516 100644
+--- a/tools/fetch-sources.py
++++ b/tools/fetch-sources.py
+@@ -3,6 +3,7 @@
+ import argparse
+ import hashlib
+ import json
++import os
+ from pathlib import Path
+ import subprocess
+ import tarfile
+@@ -90,6 +91,21 @@ def resolve_archive(source, check_only):
+     return {"archive_sha256": source["sha256"], "files_sha256": hashes}
+ 
+ 
++def resolve_linux_archive(source, check_only):
++    """Archive-mode validation: no .git metadata, but every locked required file must be present."""
++    directory = ROOT / "deps" / "linux"
++    if not directory.is_dir():
++        raise SystemExit(f"missing extracted linux source: {directory}")
++    missing = [path for path in source["required"] if not (directory / path).is_file()]
++    if missing:
++        raise SystemExit("linux tarball tree is missing: " + ", ".join(missing))
++    archive = ROOT / "deps" / "linux-7.0.14.tar.xz"
++    archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest() if archive.is_file() else None
++    hashes = {path: hashlib.sha256((directory / path).read_bytes()).hexdigest() for path in source["required"]}
++    return {"revision": source["commit"], "archive": archive.name if archive_sha else None,
++            "archive_sha256": archive_sha, "files_sha256": hashes}
++
++
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--check", action="store_true", help="verify installed sources without fetching")
+@@ -99,8 +115,12 @@ def main():
+     if lock["schema"] != 1:
+         raise SystemExit("unsupported source-lock schema")
+     (ROOT / "deps").mkdir(exist_ok=True)
+-    report = {"source_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+-              "sources": {name: resolve(name, lock[name], args.check) for name in ("linux", "freebsd")}}
++    if os.environ.get("ATH12K_LINUX_ARCHIVE") == "1":
++        report = {"source_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
++                  "sources": {"linux": resolve_linux_archive(lock["linux"], args.check)}}
++    else:
++        report = {"source_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
++                  "sources": {name: resolve(name, lock[name], args.check) for name in ("linux", "freebsd")}}
+     report["sources"]["supplicant"] = resolve_archive(lock["supplicant"], args.check)
+     output = ROOT / "out/source-identity.json"
+     output.parent.mkdir(exist_ok=True)

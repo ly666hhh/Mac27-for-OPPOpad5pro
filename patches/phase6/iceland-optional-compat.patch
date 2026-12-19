@@ -1,0 +1,46 @@
+diff --git a/package/IcelandOptionalCompat.cpp b/package/IcelandOptionalCompat.cpp
+new file mode 100644
+index 0000000..23238b4
+--- /dev/null
++++ b/package/IcelandOptionalCompat.cpp
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// OPD2511 Phase 6 link-time definitions for optional platform hooks that shared XNU, ArmCpu,
++// GopFramebuffer/NativeLegacyDisplay and Adreno740 code references as weak_import on the full
++// SM8850P stack. OPD2511 Phase 6 V1 does not enable the sheng SM8550 sleep/standby/scheduler
++// providers this tree does not carry:
++//   - display standby notification/wait are no-ops; NativeLegacyDisplay keeps its normal power path;
++//   - DPU hardware-vblank registration reports unsupported (-1), so NativeLegacyDisplay keeps its
++//     own software vsync timer and never sets gopHwVblank (arm/last_abs remain unused fallbacks);
++//   - GPU display-wait hint is a no-op (no sheng GPU DCVS governor in this build);
++//   - scheduler hints report no active sheng-tracked GPU render and do nothing;
++//   - PSCI idle hook pointers are NULL storage (ArmCpu::start may publish its own callbacks; the
++//     unmodified iceland XNU idle path does not invoke them, so idle falls back to WFI);
++//   - sheng_system_sleeping is 0 (no sheng platform-sleep coordinator reports suspended).
++// These do not stand in for any peripheral driver: touch, USB, audio, Wi-Fi, Bluetooth, legacy
++// display, AES, GPU and UFS are compiled from the real device drivers in the sibling archives.
++#include <stdint.h>
++#include <mach/boolean.h>
++#include <pexpert/pexpert.h>
++
++extern "C" {
++
++/* Storage for the PSCI idle hooks declared by UniXNU/drivers/ArmCpu/ArmCpu.cpp. */
++boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
++                                            boolean_t (*migrate_local_timers)(void)) = nullptr;
++void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = nullptr;
++
++/* Optional sheng scheduler/GPU-power coordination hooks (absent providers -> conservative defaults). */
++volatile uint32_t sheng_system_sleeping = 0;
++bool sheng_sched_has_active_gpu_render(void) { return false; }
++void sheng_sched_note_gpu_client_thread(void) {}
++void sheng_gpu_note_display_wait(void) {}
++
++/* Optional sheng SM8550 panel standby / DPU vblank hooks (not provided for OPD2511 in Phase 6 V1). */
++void sheng_display_standby_notify(bool off) { (void)off; }
++void sheng_display_standby_wait_awake(void) {}
++int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -1; }
++void sheng_dpu_vblank_arm(bool enable) { (void)enable; }
++uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
++
++}
