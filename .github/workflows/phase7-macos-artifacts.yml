@@ -118,6 +118,8 @@ jobs:
         working-directory: ws/UniXNU
         run: |
           OUT="out/iceland/macos-27.3-26C5035r/iceland_macos"
+          ln -snf "$PWD/drivers/Adreno740" "$OUT/tree/drivers/Adreno740"
+          ln -snf "$PWD/drivers/NativeMetal" "$OUT/tree/drivers/NativeMetal"
           export NATIVE_METAL_DIR="$PWD/drivers/NativeMetal"
           if ! ./unixnu runtime -D ../UniXNU-iceland --data-ramdisk "$OUT/runtime/data.dbr"; then
             echo "=== runtime.log tail ==="
