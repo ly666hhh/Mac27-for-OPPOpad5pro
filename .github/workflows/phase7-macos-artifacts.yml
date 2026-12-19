@@ -1,0 +1,127 @@
+name: Phase 7 macOS 27.3 Runtime & Data Seed Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_gib:
+        description: "APFS Data volume size in GiB (64 recommended for 96 GiB sda16)"
+        required: true
+        default: "64"
+      volume_uuid:
+        description: "Data volume UUID (must match compiled Phase 6 kernel owner-data-volume.h)"
+        required: true
+        default: "0D5A03BA-A045-4978-B6C0-F38FEBD8EC96"
+      username:
+        description: "Initial macOS local admin username"
+        required: true
+        default: "opd"
+      password:
+        description: "Initial macOS local admin password (change after first login)"
+        required: true
+        default: "1234"
+
+jobs:
+  build-phase7-runtime:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Mac27-for-OPPOpad5pro
+        uses: actions/checkout@v4
+        with:
+          path: opd2511-repo
+
+      - name: Check disk space and macOS toolchain
+        run: |
+          df -h
+          xcode-select -p
+          clang --version
+          python3 --version
+
+      - name: Clone pinned UniXNU & UniXNU-iceland
+        run: |
+          mkdir -p ws
+          git clone --depth 50 https://github.com/UniXNU/UniXNU.git ws/UniXNU
+          git -C ws/UniXNU checkout 5bb4488 || true
+          git -C ws/UniXNU submodule update --init --depth 1 || true
+          git clone --depth 50 https://github.com/zhangxucheng018/UniXNU-iceland.git ws/UniXNU-iceland
+          git -C ws/UniXNU-iceland checkout 4600ec2 || true
+          cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
+
+      - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          # 1. Patch devicetree.py for AAPL,phandle
+          dt = Path("ws/UniXNU/scripts/unixnu/devicetree.py")
+          s = dt.read_text()
+          old = "        elif key in U32:\n            properties.append((key, struct.pack('<I', entry.scalar(key))))"
+          new = "        elif key in U32:\n            val = struct.pack('<I', entry.scalar(key))\n            properties.append((key, val))\n            if key == 'phandle':\n                properties.append(('AAPL,phandle', val))"
+          if "'AAPL,phandle'" not in s and old in s:
+              dt.write_text(s.replace(old, new, 1))
+
+          # 2. Update iceland board.toml for 96 GiB sda16 & data_gib input
+          bt = Path("ws/UniXNU-iceland/board.toml")
+          bs = bt.read_text()
+          bs = bs.replace("data_gib = 128", f"data_gib = ${{ inputs.data_gib }}")
+          bs = bs.replace("first_lba = 45801216", "first_lba = 36687872")
+          bs = bs.replace("last_lba = 124444415", "last_lba = 61853690")
+          bt.write_text(bs)
+
+          # 3. Point unixnu.local.toml to local UniXNU-sm8850-common
+          Path("ws/UniXNU/unixnu.local.toml").write_text(
+              '[sources]\nsm8850 = "../UniXNU-sm8850-common"\n'
+          )
+          PY
+
+      - name: Select defconfig and fetch IPSW OS image + trust caches
+        working-directory: ws/UniXNU
+        run: |
+          ./unixnu defconfig -D ../UniXNU-iceland iceland_macos_defconfig
+          ./unixnu tree -D ../UniXNU-iceland
+          ./unixnu ipsw -D ../UniXNU-iceland
+
+      - name: Build 64 GiB macOS 27.3 Data Seed (data.dbr) with pinned UUID
+        working-directory: ws/UniXNU
+        run: |
+          OUT="out/iceland/macos-27.3-26C5035r/iceland_macos"
+          mkdir -p "$OUT/runtime"
+          OS_DMG=$(python3 -c '
+          import sys; sys.path.insert(0, "scripts")
+          from unixnu import cli, config, ipsw
+          args = cli.parser().parse_args(["status", "-D", "../UniXNU-iceland"])
+          ctx = config.Context(args)
+          print(ipsw.Ipsw(ctx).disk_image("OS"))
+          ')
+          echo "OS_DMG=$OS_DMG"
+          sudo python3 "$OUT/tree/scripts/make-macos-data-seed.py" \
+            "$OS_DMG" "$OUT/runtime/data.dbr" \
+            --gib "${{ inputs.data_gib }}" \
+            --skip-setup \
+            --user "${{ inputs.username }}:${{ inputs.password }}" \
+            --real-name "OPD2511" \
+            --auto-login \
+            --volume-uuid "${{ inputs.volume_uuid }}"
+          sudo chown "$(id -u):$(id -g)" "$OUT/runtime/data.dbr"
+          ls -lh "$OUT/runtime/data.dbr"
+
+      - name: Build macOS 27.3 userspace runtime (gpu-addon + trustcache)
+        working-directory: ws/UniXNU
+        run: |
+          OUT="out/iceland/macos-27.3-26C5035r/iceland_macos"
+          ./unixnu runtime -D ../UniXNU-iceland --data-ramdisk "$OUT/runtime/data.dbr"
+          ls -lh "$OUT/runtime/"
+
+      - name: Stage and hash deliverables
+        run: |
+          mkdir -p artifact_out
+          OUT="ws/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime"
+          cp -a "$OUT"/* artifact_out/
+          (cd artifact_out && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload Phase 7 macOS runtime & Data seed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2511-phase7-macos-runtime
+          path: artifact_out/
+          retention-days: 14
