@@ -10,22 +10,20 @@ OPPO Pad 5 Pro（`OPD2511` / `OP6546L1`，12 GB RAM + 256 GB UFS 4.1，Qualcomm 
 
 1. **12 GB RAM**：高段干净内存止于 `0xAFFDBEFFF`（`dts/iceland.dts` 中 `memory@8c0000000` 长度调整为 `0x2_00000000`，8 GiB）。
 2. **256 GB UFS 4.1**：`sda` 总计 `61,853,696` LBA（4096 B/扇区）；`sda11`（`rawdump`）与 `OPD2513` 完全一致（LBA `49,736..115,271`）。
-3. **当前安卓活动槽位**：`_a`（`OPD2511_17.0.2.300(CN01)`，BL 已解锁，KernelSU LKM root），空闲槽为 `_b`。
+3. **当前安卓活动槽位**：`_b`（`OPD2511_17.0.2.300(CN01)`，BL 已解锁，KernelSU LKM root，双槽伴随分区均已通过完整 OTA 恢复），测试槽为空闲 `_a` 槽（`tries=1`）。
 
 ## 当前进度
 
 - [x] **真机硬件基线采集与比对**：确认芯片、21 个 `reserved-memory` 与外设同源。
 - [x] **UEFI + `UniXNU 0.1.0` + `DarwinBoot` 真机跑通**：
   - 修复 `FrameBufferSerialPortLib.c` 全帧刷缓存导致 Gunyah WDT 超时（见 `uefi-patches/FrameBufferSerialPortLib-fast-flush.patch`）。
-  - 切换纯开源 EDK2/Mu-Silicium DXE + `SimpleFbDxe`（3392×2400），解决高通闭源 `ClockDxe`/`PmicDxe` 白屏问题并接入 `UniXNUPkg` / `DarwinBootPkg`（见 `uefi-patches/uefi-iceland-opd2511.patch`）。
-  - 真机稳定进入 `UniXNU 0.1.0` 图形引导菜单并通过 PSCI + `tries=1` 无损回安卓。
-- [x] **Phase 1 本机固件提取与 `_a` 槽备份**：78 个本机固件、实时 1.85 MB `/sys/firmware/fdt` 与新 `_a` 槽只读备份已完成本地留存（SHA-256 清单见 `handoff/phase1_firmware_manifest.txt`）。
-- [x] **Phase 2–5 离线构建与终审闭环（路线 B）**：
-  - WSL2 Linux `arm64e` XNU 编译工具链（clang 24 + ld64-956.6 + migcom/iig/lzfse）部署完成并修复 2 处上游 Linux `arm64e` 构建兼容问题（见 `patches/opd2511_unixnu_linux_compat.patch`）。
-  - 重建纯源码 Format 2 SoC 仓库 `UniXNU-sm8850-common/`；经本机实时 `/sys/firmware/fdt` 逐项复核，8 核 Oryon V3 MPIDR、timer PPI、GIC、UART、UFS、Adreno 840 GPU/GMU/SMMU（含 26 组 IRQ）全部 **100% 一致**，`dtc` 编译 0 error，低段 DMA 窗口与 52 个静态 `reserved-memory` 零冲突。
-  - 完成 178 个 `xnu-12377` 补丁 0 reject 应用并与官方 macOS 27.3（`26C5035r`）`kernelcache` 完成 prelink，产出 142 MB 合法 `arm64e` `MH_FILESET` 最小诊断内核（`opd2511_bringup_defconfig`），并使用真机验证过的 `DEBUG_CLANGPDB` UEFI FD 与本机 FDT 重新打包出 40.89 MiB `UNXNFAT1` 压缩 Stage-3 测试镜像（待双槽就绪后真机首测）。
-- [ ] **Stage-3 真机首测 & 完整外设 `iceland_macos_defconfig` 编译**：恢复完整 A/B 双槽后用 `tries=1` 实机测试 Stage-3；补齐 `IOKit/graphics/IOGraphicsTypes.h` 推进全外设内核。
-- [ ] **最终双系统分区与 macOS 27.3 安装**：待 Stage-3 内核实机跑通后再划出 `sda16`（`unixnu`）。
+  - 切换纯开源 EDK2/Mu-Silicium DXE + `SimpleFbDxe`（3392×2400），解决白屏问题；补齐 SEC `x0` FDT HOB、`High_RAM` 8.5 GiB + `Payload_RAM` 64 MiB、`BootShim_V5` 内核内嵌 `UNXNFAT1` 绕过 Android 16 `init_boot` ramdisk 限制、8 KiB 重定位 `AVB` 尾绕过 AVB `CHAIN` 分区 40.23 MiB 上限。
+- [x] **Phase 1 本机固件提取与双槽安全备份**：78 个本机固件、实时 1.85 MB `/sys/firmware/fdt` 与 `_a` 槽只读备份已完成本地留存（SHA-256 清单见 `handoff/phase1_firmware_manifest.txt`）。
+- [x] **Phase 2–5 离线构建 + Stage-3 真机首启零 Panic 跑通（V12 实机验证）**：
+  - 修复 4 处 Linux `arm64e` XNU 交叉编译与 256 GB 适配根因（`-fptrauth-function-pointer-type-discrimination`、`iig`/`OSMetaClass.h` 成员函数指针 `ptrauth_auth_and_resign` 重签、`AAPL,phandle`、256 GB `OPD_RAWDUMP_LAST_LBA`）。
+  - 真机验证 `Darwin Kernel Version 25.5.0`（macOS 27.3 `26C5035r`，`arm64e`）在 OPPO Pad 5 Pro 上 **零 Panic 完整跑通**至 `APFS v3200.60.7`、`ASP/AMFI/Sandbox` 与 `Waiting on IOMedia`（等待 `sda16` 根分区）；`rawdump` `OPD2513LOG01` 持久日志与 PSCI 自动回安卓 `_b` 全闭环验证通过。详见 `docs/STAGE3_BRINGUP_REPORT.md`。
+- [ ] **Phase 6 完整外设版 `iceland_macos_defconfig` 编译**：补齐 archive-11/12 依赖并打通 Adreno 840 GPU、显示、触控、Wi-Fi/蓝牙与 256 GB 动态 `sda16` GPT 支持（详见 `docs/OPD2511_macOS_Phase6_完整外设内核编译指导书.md`）。
+- [ ] **Phase 7 双系统分区与 macOS 27.3 安装**：通过 macOS runner 生成 `Data` 种子，备份安卓 `/data`，划出 `sda16`（`unixnu`，80–100 GiB）写入 APFS 系统并进入 macOS 27.3 桌面。
 
 ## 目录结构
 

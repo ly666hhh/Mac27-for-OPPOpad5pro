@@ -1,0 +1,1363 @@
+--- Silicon/Silicium/SiliciumPkg/Sec/AArch64/Helper.S.orig.bak	2026-12-19 13:45:29.320908062 +0800
++++ Silicon/Silicium/SiliciumPkg/Sec/AArch64/Helper.S	2026-12-19 13:45:29.327850926 +0800
+@@ -44,4 +44,56 @@
+ 
+   ret
+ 
++ASM_FUNC (SecCleanInvalidateDataCacheAll)
++  dmb   sy
++  mrs   x0, clidr_el1
++  and   x3, x0, #0x7000000
++  lsr   x3, x3, #23
++  cbz   x3, 5f
++  mrs   x1, id_aa64mmfr2_el1
++  ubfx  x8, x1, #20, #4
++  mov   x10, #0
++1:
++  add   x2, x10, x10, lsr #1
++  lsr   x1, x0, x2
++  and   x1, x1, #7
++  cmp   x1, #2
++  b.lt  4f
++  msr   csselr_el1, x10
++  isb
++  mrs   x1, ccsidr_el1
++  and   x2, x1, #7
++  add   x2, x2, #4
++  cbz   x8, 6f
++  ubfx  x4, x1, #3, #21
++  ubfx  x7, x1, #32, #24
++  b     7f
++6:
++  ubfx  x4, x1, #3, #10
++  ubfx  x7, x1, #13, #15
++7:
++  clz   w5, w4
++2:
++  mov   x9, x4
++3:
++  lsl   x6, x9, x5
++  orr   x11, x10, x6
++  lsl   x6, x7, x2
++  orr   x11, x11, x6
++  dc    cisw, x11
++  subs  x9, x9, #1
++  b.ge  3b
++  subs  x7, x7, #1
++  b.ge  2b
++4:
++  add   x10, x10, #2
++  cmp   x3, x10
++  b.gt  1b
++5:
++  mov   x10, #0
++  msr   csselr_el1, x10
++  dsb   sy
++  isb
++  ret
++
+ ASM_FUNCTION_REMOVE_IF_UNREFERENCED
+--- Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S.orig.bak	2026-12-19 13:45:29.322390773 +0800
++++ Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S	2026-12-19 13:45:29.330163107 +0800
+@@ -1,63 +1,80 @@
+-//
+-// Copyright (c) 2011 - 2025, Arm Limited. All rights reserved.
+-// SPDX-License-Identifier: BSD-2-Clause-Patent
+-//
+-
+-#include <AsmMacroLib.h>
+-
+-#include <Library/ArmLib.h>
+-
+-//
+-// SCTRL_EL1 Bits
+-//
+-.set CTRL_SPAN_BIT, BIT23
+-
+-ASM_FUNC (_ModuleEntryPoint)
+-  // Do Platform Specific Initialization
+-  bl    ASM_PFX (PlatformAssemblyInitialize)
+-
+-  // Disable SPAN
+-  EL1_OR_EL2 (x0)
+-1:mrs   x0, sctlr_el1
+-  orr   x0, x0, #CTRL_SPAN_BIT
+-  msr   sctlr_el1, x0
+-2:nop
+-
+-  // Enable Floating Point
+-  bl    ASM_PFX (ArmEnableVFP)
+-
+-  // Setup Exception Vector
+-  EL1_OR_EL2 (x0)
+-1:bl    ASM_PFX (SetupExceptionLevel1)
+-  b     ASM_PFX (MainEntryPoint)
+-2:bl    ASM_PFX (SetupExceptionLevel2)
+-  b     ASM_PFX (MainEntryPoint)
+-
+-ASM_PFX (MainEntryPoint):
+-  // Get Stack Details
+-  MOV64 (x0, FixedPcdGet64 (PcdCPUCoresStackBase))
+-  MOV32 (x1, FixedPcdGet32 (PcdCPUCorePrimaryStackSize))
+-
+-  // Set Stack End Address
+-  add   x2, x0, x1
+-
+-  // Set Stack Pointer
+-  mov   sp, x2
+-
+-  // Clear Stack
+-  mov   x3, xzr
+-0:stp   x3, x3, [x0], #16
+-  cmp   x0, x2
+-  b.lt  0b
+-
+-  // Set Jump Location
+-  ldr   x0, =ASM_PFX (SecEntry)
+-
+-  // Clear Frame Pointer
+-  mov   x29, xzr
+-
+-  // Jump to C Code
+-  blr   x0
+-
+-  // Do Infinite Spin
+-  b     .
++//
++// Copyright (c) 2011 - 2025, Arm Limited. All rights reserved.
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++//
++
++#include <AsmMacroLib.h>
++
++#include <Library/ArmLib.h>
++
++//
++// SCTRL_EL1 Bits
++//
++.set CTRL_SPAN_BIT, BIT23
++
++ASM_FUNC (_ModuleEntryPoint)
++  msr   SPSel, #1
++  isb
++
++  // Clean and invalidate data caches left by previous stage while preserving x0.
++  mov   x20, x0
++  bl    ASM_PFX (SecCleanInvalidateDataCacheAll)
++  mov   x0, x20
++
++  // Preserve incoming x0 (FDT address passed by ABL/BootShim).
++  adr   x1, ASM_PFX (gSecEntryArg0)
++  str   x0, [x1]
++
++  // Do Platform Specific Initialization
++  bl    ASM_PFX (PlatformAssemblyInitialize)
++
++  // Disable SPAN
++  EL1_OR_EL2 (x0)
++1:mrs   x0, sctlr_el1
++  orr   x0, x0, #CTRL_SPAN_BIT
++  msr   sctlr_el1, x0
++2:nop
++
++  // Enable Floating Point
++  bl    ASM_PFX (ArmEnableVFP)
++
++  // Setup Exception Vector
++  EL1_OR_EL2 (x0)
++1:bl    ASM_PFX (SetupExceptionLevel1)
++  b     ASM_PFX (MainEntryPoint)
++2:bl    ASM_PFX (SetupExceptionLevel2)
++  b     ASM_PFX (MainEntryPoint)
++
++ASM_PFX (MainEntryPoint):
++  // Get Stack Details
++  MOV64 (x0, FixedPcdGet64 (PcdCPUCoresStackBase))
++  MOV32 (x1, FixedPcdGet32 (PcdCPUCorePrimaryStackSize))
++
++  // Set Stack End Address
++  add   x2, x0, x1
++
++  // Set Stack Pointer
++  mov   sp, x2
++
++  // Clear Stack
++  mov   x3, xzr
++0:stp   x3, x3, [x0], #16
++  cmp   x0, x2
++  b.lt  0b
++
++  // Set Jump Location
++  ldr   x0, =ASM_PFX (SecEntry)
++
++  // Clear Frame Pointer
++  mov   x29, xzr
++
++  // Jump to C Code
++  blr   x0
++
++  // Do Infinite Spin
++  b     .
++
++  .align 3
++  .global ASM_PFX (gSecEntryArg0)
++ASM_PFX (gSecEntryArg0):
++  .quad 0
+--- Silicon/Silicium/SiliciumPkg/Sec/Sec.c.orig.bak	2026-12-19 13:45:29.323994875 +0800
++++ Silicon/Silicium/SiliciumPkg/Sec/Sec.c	2026-12-19 13:45:29.352343988 +0800
+@@ -1,174 +1,189 @@
+-/**
+-  Copyright (c) 2011-2017, ARM Limited. All rights reserved.
+-  SPDX-License-Identifier: BSD-2-Clause-Patent
+-**/
+-
+-#include <Library/PcdLib.h>
+-#include <Library/DebugLib.h>
+-#include <Library/PrePiLib.h>
+-#include <Library/DebugAgentLib.h>
+-#include <Library/BaseMemoryLib.h>
+-#include <Library/SerialPortLib.h>
+-#include <Library/PlatformSecLib.h>
+-#include <Library/PrePiHobListPointerLib.h>
+-#include <Library/CacheMaintenanceLib.h>
+-#include <Library/MemoryMapHelperLib.h>
+-#include <Library/TimerLib.h>
+-#include <Library/HobLib.h>
+-
+-#include "Sec.h"
+-
+-#ifndef MDEPKG_NDEBUG
+-STATIC
+-VOID
+-ClearFrameBuffer (VOID)
+-{
+-  EFI_MEMORY_REGION_DESCRIPTOR FrameBufferRegion;
+-
+-  // Locate "Display Reserved" Memory Region
+-  LocateMemoryRegionByName ("Display Reserved", &FrameBufferRegion);
+-  LocateMemoryRegionByName ("Display_Reserved", &FrameBufferRegion);
+-
+-  // Clear Memory Region
+-  if (FrameBufferRegion.Address != 0 && FrameBufferRegion.Length != 0) {
+-    ZeroMem ((VOID *)FrameBufferRegion.Address, FrameBufferRegion.Length);
+-  }
+-}
+-
+-STATIC
+-VOID
+-PrintFirmwareVersion (VOID)
+-{
+-  // Clear Frame Buffer
+-  ClearFrameBuffer ();
+-
+-  // Print UEFI Version Message
+-  DEBUG ((EFI_D_WARN, "\n"));
+-  DEBUG ((EFI_D_WARN, "Project Silicium for %a %a\n",            FixedPcdGetPtr (PcdSmbiosSystemManufacturer), FixedPcdGetPtr (PcdSmbiosSystemModel)));
+-  DEBUG ((EFI_D_WARN, "Firmware Version %s Build at %a on %a\n", PcdGetPtr (PcdFirmwareVersionString), __TIME__, __DATE__));
+-  DEBUG ((EFI_D_WARN, "\n"));
+-}
+-#endif
+-
+-STATIC
+-EFI_STATUS
+-InitializeMemory (VOID)
+-{
+-  EFI_STATUS                    Status;
+-  EFI_MEMORY_REGION_DESCRIPTOR  UefiMemoryRegion;
+-  EFI_HOB_HANDOFF_INFO_TABLE   *HobList;
+-
+-  // Locate "DXE Heap" Memory Region
+-  LocateMemoryRegionByName ("DXE Heap", &UefiMemoryRegion);
+-  LocateMemoryRegionByName ("DXE_Heap", &UefiMemoryRegion);
+-
+-  // Save UEFI Memory Details
+-  UINTN UefiMemoryBase = UefiMemoryRegion.Address;
+-  UINTN UefiMemorySize = UefiMemoryRegion.Length;
+-
+-  // Verify UEFI Memory Base
+-  if (UefiMemoryBase == 0 && UefiMemorySize == 0) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Locate \"DXE Heap\" Memory Region!\n"));
+-    return EFI_NOT_FOUND;
+-  }
+-
+-  // Initialize HOB List
+-  HobList = HobConstructor ((VOID *)UefiMemoryBase, UefiMemorySize, (VOID *)UefiMemoryBase, (VOID *)(UefiMemoryBase + UefiMemorySize));
+-  PrePeiSetHobList (HobList);
+-
+-  // Initialize MMU & Memory HOBs
+-  Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
+-  if (EFI_ERROR (Status)) {
+-    return Status;
+-  }
+-
+-  // Build Stack HOB
+-  BuildStackHob (FixedPcdGet64 (PcdCPUCoresStackBase), FixedPcdGet32 (PcdCPUCorePrimaryStackSize));
+-
+-  return EFI_SUCCESS;
+-}
+-
+-STATIC
+-VOID
+-SecMain (VOID)
+-{
+-  EFI_STATUS Status;
+-
+-  // Do Platform Specific Initialization
+-  PlatformInitialize ();
+-
+-#ifndef MDEPKG_NDEBUG
+-  // Initialize Serial Port
+-  Status = SerialPortInitialize ();
+-  if (EFI_ERROR (Status)) {
+-    return;
+-  }
+-
+-  // Print Firmware Version
+-  PrintFirmwareVersion ();
+-
+-  // Initialize Debug Agent
+-  InitializeDebugAgent (DEBUG_AGENT_INIT_POSTMEM_SEC, NULL, NULL);
+-  SaveAndSetDebugTimerInterrupt (TRUE);
+-#endif
+-
+-  // Initialize Memory
+-  Status = InitializeMemory ();
+-  if (EFI_ERROR (Status)) {
+-    return;
+-  }
+-
+-  // Build CPU HOB
+-  BuildCpuHob (ArmGetPhysicalAddressBits (), PcdGet8 (PcdPrePiCpuIoSize));
+-
+-  // Set the Boot Mode
+-  SetBootMode (BOOT_WITH_DEFAULT_SETTINGS);
+-
+-  // Initialize Platform HOBs
+-  Status = PlatformPeim ();
+-  if (EFI_ERROR (Status)) {
+-    return;
+-  }
+-
+-  // Run Library Cconstructors
+-  ProcessLibraryConstructorList ();
+-
+-  // Decompress all FVs
+-  Status = DecompressFirstFv ();
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Decompress FV! Status = %r\n", Status));
+-    return;
+-  }
+-
+-  // Load DXE Core
+-  Status = LoadDxeCoreFromFv (NULL, 0);
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Load DXE Core! Status = %r\n", Status));
+-  }
+-}
+-
+-VOID
+-SecEntry (VOID)
+-{
+-  // Disable Data Cache
+-  ArmDisableDataCache ();
+-
+-  // Invalidate Instruction Cache
+-  ArmInvalidateInstructionCache ();
+-
+-  // Enable Instruction Cache
+-  ArmEnableInstructionCache ();
+-
+-  // Invalidate Stack & UEFI FD D-Cache
+-  InvalidateDataCacheRange ((VOID *)FixedPcdGet64 (PcdCPUCoresStackBase), FixedPcdGet32 (PcdCPUCorePrimaryStackSize));
+-  InvalidateDataCacheRange ((VOID *)FixedPcdGet64 (PcdFdBaseAddress),     FixedPcdGet32 (PcdFdSize));
+-
+-  // Verify Exception Vector Table
+-  ASSERT (((UINTN)SecVectorTable & ARM_VECTOR_TABLE_ALIGNMENT) == 0);
+-
+-  // Enable new Exception Vector Table
+-  ArmWriteVBar ((UINTN)SecVectorTable);
+-
+-  // Enter Main SEC Function
+-  SecMain ();
+-}
++/**
++  Copyright (c) 2011-2017, ARM Limited. All rights reserved.
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <Library/PcdLib.h>
++#include <Library/DebugLib.h>
++#include <Library/PrePiLib.h>
++#include <Library/DebugAgentLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/SerialPortLib.h>
++#include <Library/PlatformSecLib.h>
++#include <Library/PrePiHobListPointerLib.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/MemoryMapHelperLib.h>
++#include <Library/TimerLib.h>
++#include <Library/HobLib.h>
++
++#include "Sec.h"
++
++extern UINT64 gSecEntryArg0;
++extern VOID   SecCleanInvalidateDataCacheAll (VOID);
++
++STATIC CONST EFI_GUID mSiliciumEntryArgHobGuid = {
++  0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
++};
++
++#ifndef MDEPKG_NDEBUG
++STATIC
++VOID
++ClearFrameBuffer (VOID)
++{
++  EFI_MEMORY_REGION_DESCRIPTOR FrameBufferRegion;
++
++  // Locate "Display Reserved" Memory Region
++  LocateMemoryRegionByName ("Display Reserved", &FrameBufferRegion);
++  LocateMemoryRegionByName ("Display_Reserved", &FrameBufferRegion);
++
++  // Clear Memory Region
++  if (FrameBufferRegion.Address != 0 && FrameBufferRegion.Length != 0) {
++    ZeroMem ((VOID *)FrameBufferRegion.Address, FrameBufferRegion.Length);
++  }
++}
++
++STATIC
++VOID
++PrintFirmwareVersion (VOID)
++{
++  // Clear Frame Buffer
++  ClearFrameBuffer ();
++
++  // Print UEFI Version Message
++  DEBUG ((EFI_D_WARN, "\n"));
++  DEBUG ((EFI_D_WARN, "Project Silicium for %a %a\n",            FixedPcdGetPtr (PcdSmbiosSystemManufacturer), FixedPcdGetPtr (PcdSmbiosSystemModel)));
++  DEBUG ((EFI_D_WARN, "Firmware Version %s Build at %a on %a\n", PcdGetPtr (PcdFirmwareVersionString), __TIME__, __DATE__));
++  DEBUG ((EFI_D_WARN, "\n"));
++}
++#endif
++
++STATIC
++EFI_STATUS
++InitializeMemory (VOID)
++{
++  EFI_STATUS                    Status;
++  EFI_MEMORY_REGION_DESCRIPTOR  UefiMemoryRegion;
++  EFI_HOB_HANDOFF_INFO_TABLE   *HobList;
++
++  // Locate "DXE Heap" Memory Region
++  LocateMemoryRegionByName ("DXE Heap", &UefiMemoryRegion);
++  LocateMemoryRegionByName ("DXE_Heap", &UefiMemoryRegion);
++
++  // Save UEFI Memory Details
++  UINTN UefiMemoryBase = UefiMemoryRegion.Address;
++  UINTN UefiMemorySize = UefiMemoryRegion.Length;
++
++  // Verify UEFI Memory Base
++  if (UefiMemoryBase == 0 && UefiMemorySize == 0) {
++    DEBUG ((EFI_D_ERROR, "Failed to Locate \"DXE Heap\" Memory Region!\n"));
++    return EFI_NOT_FOUND;
++  }
++
++  // Initialize HOB List
++  HobList = HobConstructor ((VOID *)UefiMemoryBase, UefiMemorySize, (VOID *)UefiMemoryBase, (VOID *)(UefiMemoryBase + UefiMemorySize));
++  PrePeiSetHobList (HobList);
++
++  // Initialize MMU & Memory HOBs
++  Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  // Build Stack HOB
++  BuildStackHob (FixedPcdGet64 (PcdCPUCoresStackBase), FixedPcdGet32 (PcdCPUCorePrimaryStackSize));
++
++  return EFI_SUCCESS;
++}
++
++STATIC
++VOID
++SecMain (VOID)
++{
++  EFI_STATUS Status;
++
++  // Do Platform Specific Initialization
++  PlatformInitialize ();
++
++#ifndef MDEPKG_NDEBUG
++  // Initialize Serial Port
++  Status = SerialPortInitialize ();
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  // Print Firmware Version
++  PrintFirmwareVersion ();
++
++  // Initialize Debug Agent
++  InitializeDebugAgent (DEBUG_AGENT_INIT_POSTMEM_SEC, NULL, NULL);
++  SaveAndSetDebugTimerInterrupt (TRUE);
++#endif
++
++  // Initialize Memory
++  Status = InitializeMemory ();
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  // Build CPU HOB
++  BuildCpuHob (ArmGetPhysicalAddressBits (), PcdGet8 (PcdPrePiCpuIoSize));
++
++  // Set the Boot Mode
++  SetBootMode (BOOT_WITH_DEFAULT_SETTINGS);
++
++  // Initialize Platform HOBs
++  Status = PlatformPeim ();
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  {
++    UINT64 EntryArg = gSecEntryArg0;
++    DEBUG ((EFI_D_WARN, "SEC: EntryArg x0=0x%lx\n", EntryArg));
++    BuildGuidDataHob (&mSiliciumEntryArgHobGuid, &EntryArg, sizeof (EntryArg));
++  }
++
++  // Run Library Cconstructors
++  ProcessLibraryConstructorList ();
++
++  // Decompress all FVs
++  Status = DecompressFirstFv ();
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "Failed to Decompress FV! Status = %r\n", Status));
++    return;
++  }
++
++  // Load DXE Core
++  Status = LoadDxeCoreFromFv (NULL, 0);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "Failed to Load DXE Core! Status = %r\n", Status));
++  }
++}
++
++VOID
++SecEntry (VOID)
++{
++  SecCleanInvalidateDataCacheAll ();
++
++  // Disable Data Cache
++  ArmDisableDataCache ();
++
++  // Invalidate Instruction Cache
++  ArmInvalidateInstructionCache ();
++
++  // Enable Instruction Cache
++  ArmEnableInstructionCache ();
++
++  // Invalidate Stack & UEFI FD D-Cache
++  WriteBackInvalidateDataCacheRange ((VOID *)FixedPcdGet64 (PcdCPUCoresStackBase), FixedPcdGet32 (PcdCPUCorePrimaryStackSize));
++  WriteBackInvalidateDataCacheRange ((VOID *)FixedPcdGet64 (PcdFdBaseAddress),     FixedPcdGet32 (PcdFdSize));
++
++  // Verify Exception Vector Table
++  ASSERT (((UINTN)SecVectorTable & ARM_VECTOR_TABLE_ALIGNMENT) == 0);
++
++  // Enable new Exception Vector Table
++  ArmWriteVBar ((UINTN)SecVectorTable);
++
++  // Enter Main SEC Function
++  SecMain ();
++}
+--- Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c.orig.bak	2026-12-19 13:45:29.326444623 +0800
++++ Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c	2026-12-19 13:58:36.759196457 +0800
+@@ -1,66 +1,68 @@
+-﻿#include <Library/MemoryMapLib.h>
+-
+-STATIC
+-EFI_MEMORY_REGION_DESCRIPTOR
+-gMemoryDescriptor[] = {
+-  // Name, Address, Length, HobOption, ResourceAttribute, ArmAttributes, ResourceType, MemoryType
+-
+-  // DDR Regions
+-  {"HYP",                0x80000000, 0x00E00000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"RSRV0",              0x80E00000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"PDP",                0x81300000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"RSRV1",              0x81960000, 0x000A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"XBL_DT",             0x81A00000, 0x00060000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"AOP",                0x81C00000, 0x000A0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"TME",                0x81CA0000, 0x00054000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"SMEM",               0x81D00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"PDP_NS",             0x81F00000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, NS_DEVICE},
+-  {"PvmFw",              0x824A0000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"PIL_Reserved",       0x8AA00000, 0x1D300000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"Display_Demura",     0xA7D00000, 0x02C80000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+-  {"DBI_Dump",           0xAA980000, 0x05770000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
+-  {"DXE_Heap",           0x8C0000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // iceland 12GB: was 16GB-only 0xB00F0000; UEFI heap reclaims 256 MiB of the 9 GiB high window (sheng 12GiB approach)
+-  {"FD_Reserved",        0xC6800000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD",            0xC6900000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD_Reserved",   0xC6C00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"Info_Blk",           0xC6E01000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+-  {"MMU_PageTables",     0xC6E02000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Log_Buffer",         0xC6E05000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+-  {"UEFI_Stack",         0xC6E0D000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"SEC_Heap",           0xC6E4D000, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Sched_Heap",         0xC6ED9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"FV_Region",          0xC72D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"UEFI_RESV",          0xC76D9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Kernel",             0xC7800000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"XBL_Ramdump",        0xD7800000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"Global_SYNC",        0xD7A00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"Display_Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+-
+-  // Other Memory Regions
+-  {"IMEM_Cookie_Base",   0x14680000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
+-
+-  // Register Regions
+-  {"IPC_ROUTER_TOP",     0x01100000, 0x00400000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"SECURITY_CONTROL",   0x00780000, 0x00007000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"QUP",                0x00800000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"QUP1",               0x01900000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"PRNG_CFG_PRNG",      0x010C0000, 0x0000C000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"CRYPTO0_CRYPTO",     0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"TCSR_TCSR_REGS",     0x01F00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"PERIPH_SS",          0x08800000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"USB",                0x0A600000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"AOSS",               0x0B000000, 0x04000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"TLMM",               0x0F000000, 0x01000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"SMMU",               0x15000000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+-  {"APSS_HM",            0x17000000, 0x08000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE}
+-};
+-
+-VOID
+-GetMemoryMap (
+-  OUT EFI_MEMORY_REGION_DESCRIPTOR **MemoryDescriptor,
+-  OUT UINT8                         *MemoryDescriptorCount)
+-{
+-  // Pass Data
+-  *MemoryDescriptor      = gMemoryDescriptor;
+-  *MemoryDescriptorCount = ARRAY_SIZE (gMemoryDescriptor);
+-}
++﻿#include <Library/MemoryMapLib.h>
++
++STATIC
++EFI_MEMORY_REGION_DESCRIPTOR
++gMemoryDescriptor[] = {
++  // Name, Address, Length, HobOption, ResourceAttribute, ArmAttributes, ResourceType, MemoryType
++
++  // DDR Regions
++  {"HYP",                0x80000000, 0x00E00000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"RSRV0",              0x80E00000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"PDP",                0x81300000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"RSRV1",              0x81960000, 0x000A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"XBL_DT",             0x81A00000, 0x00060000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"AOP",                0x81C00000, 0x000A0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"TME",                0x81CA0000, 0x00054000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"SMEM",               0x81D00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"PDP_NS",             0x81F00000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, NS_DEVICE},
++  {"PvmFw",              0x824A0000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"PIL_Reserved",       0x8AA00000, 0x1D300000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"Display_Demura",     0xA7D00000, 0x02C80000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++  {"DBI_Dump",           0xAA980000, 0x05770000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
++  {"DXE_Heap",           0x8C0000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"High_RAM",           0x8D0000000, 0x220000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"Payload_RAM",        0xAF0000000, 0x04000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN}, // iceland 12GB: was 16GB-only 0xB00F0000; UEFI heap reclaims 256 MiB of the 9 GiB high window (sheng 12GiB approach)
++  {"FD_Reserved",        0xC6800000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD",            0xC6900000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD_Reserved",   0xC6C00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"Info_Blk",           0xC6E01000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"MMU_PageTables",     0xC6E02000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Log_Buffer",         0xC6E05000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"UEFI_Stack",         0xC6E0D000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"SEC_Heap",           0xC6E4D000, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Sched_Heap",         0xC6ED9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"FV_Region",          0xC72D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"UEFI_RESV",          0xC76D9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Kernel",             0xC7800000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"XBL_Ramdump",        0xD7800000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"Global_SYNC",        0xD7A00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"Display_Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++
++  // Other Memory Regions
++  {"IMEM_Cookie_Base",   0x14680000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
++
++  // Register Regions
++  {"IPC_ROUTER_TOP",     0x01100000, 0x00400000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"SECURITY_CONTROL",   0x00780000, 0x00007000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"QUP",                0x00800000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"QUP1",               0x01900000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"PRNG_CFG_PRNG",      0x010C0000, 0x0000C000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"CRYPTO0_CRYPTO",     0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"TCSR_TCSR_REGS",     0x01F00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"PERIPH_SS",          0x08800000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"USB",                0x0A600000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"AOSS",               0x0B000000, 0x04000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"TLMM",               0x0F000000, 0x01000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"SMMU",               0x15000000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"APSS_HM",            0x17000000, 0x08000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE}
++};
++
++VOID
++GetMemoryMap (
++  OUT EFI_MEMORY_REGION_DESCRIPTOR **MemoryDescriptor,
++  OUT UINT8                         *MemoryDescriptorCount)
++{
++  // Pass Data
++  *MemoryDescriptor      = gMemoryDescriptor;
++  *MemoryDescriptorCount = ARRAY_SIZE (gMemoryDescriptor);
++}
+--- UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c.orig.bak	2026-12-19 13:58:36.740329281 +0800
++++ UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c	2026-12-19 14:55:10.728228440 +0800
+@@ -12,6 +12,8 @@
+ #include <Library/HobLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Library/PrintLib.h>
+ #include <Protocol/BlockIo.h>
+ #include <Protocol/DevicePath.h>
+ #include <Protocol/Decompress.h>
+@@ -59,6 +61,10 @@
+ STATIC UINT64                   mLogicalBytes;
+ STATIC UINT32                   mChunkCount;
+ STATIC UINT8                    *mChunkCache;
++STATIC UINT8                    *mChunk0Cache;
++STATIC UINT8                    *mChunk1Cache;
++STATIC BOOLEAN                  mHasChunk0;
++STATIC BOOLEAN                  mHasChunk1;
+ STATIC VOID                     *mScratch;
+ STATIC UINT32                   mScratchBytes;
+ STATIC UINT32                   mCachedChunk = MAX_UINT32;
+@@ -69,7 +75,8 @@
+ STATIC
+ EFI_STATUS
+ ReadPackedChunk (
+-  IN UINT32  Index
++  IN  UINT32  Index,
++  OUT UINT8   **OutBuf
+   )
+ {
+   EFI_STATUS  Status;
+@@ -78,13 +85,13 @@
+   UINT32      DestinationBytes;
+   UINT32      ScratchBytes;
+   UINT32      Expected;
++  UINT8       *Target;
++
++  if (Index == 0 && mHasChunk0) { *OutBuf = mChunk0Cache; return EFI_SUCCESS; }
++  if (Index == 1 && mHasChunk1) { *OutBuf = mChunk1Cache; return EFI_SUCCESS; }
++  if (Index == mCachedChunk) { *OutBuf = mChunkCache; return EFI_SUCCESS; }
++  if (Index >= mChunkCount) { return EFI_INVALID_PARAMETER; }
+ 
+-  if (Index == mCachedChunk) {
+-    return EFI_SUCCESS;
+-  }
+-  if (Index >= mChunkCount) {
+-    return EFI_INVALID_PARAMETER;
+-  }
+   Offset = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + PACKED_HEADER_SIZE + Index * 8));
+   Length = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + PACKED_HEADER_SIZE + Index * 8 + 4));
+   if ((Offset < PACKED_HEADER_SIZE + mChunkCount * 8) || (Length < 8) ||
+@@ -98,19 +105,33 @@
+     return EFI_COMPROMISED_DATA;
+   }
+   if (ScratchBytes > mScratchBytes) {
+-    if (mScratch != NULL) {
+-      FreePool (mScratch);
+-    }
++    if (mScratch != NULL) { FreePool (mScratch); }
+     mScratch = AllocatePool (ScratchBytes);
+     mScratchBytes = mScratch == NULL ? 0 : ScratchBytes;
+-    if (mScratch == NULL) {
+-      return EFI_OUT_OF_RESOURCES;
+-    }
++    if (mScratch == NULL) { return EFI_OUT_OF_RESOURCES; }
+   }
++  if (Index == 0) {
++    if (mChunk0Cache == NULL) { mChunk0Cache = AllocatePool (PACKED_CHUNK_SIZE); }
++    Target = mChunk0Cache;
++  } else if (Index == 1) {
++    if (mChunk1Cache == NULL) { mChunk1Cache = AllocatePool (PACKED_CHUNK_SIZE); }
++    Target = mChunk1Cache;
++  } else {
++    Target = mChunkCache;
++  }
++  if (Target == NULL) { return EFI_OUT_OF_RESOURCES; }
+   Status = mDecompress->Decompress (mDecompress, mRamBase + Offset, Length,
+-                                  mChunkCache, DestinationBytes, mScratch, ScratchBytes);
++                                  Target, DestinationBytes, mScratch, ScratchBytes);
+   if (!EFI_ERROR (Status)) {
+-    mCachedChunk = Index;
++    if (Index == 0) { mHasChunk0 = TRUE; }
++    else if (Index == 1) { mHasChunk1 = TRUE; }
++    else {
++      mCachedChunk = Index;
++      if ((Index & 15) == 0) {
++        DEBUG ((DEBUG_ERROR, "RAMDISK: chunk %u/%u\n", Index, mChunkCount));
++      }
++    }
++    *OutBuf = Target;
+   }
+   return Status;
+ }
+@@ -161,11 +182,12 @@
+       UINT32  Index = (UINT32)(Position / PACKED_CHUNK_SIZE);
+       UINTN   Offset = (UINTN)(Position % PACKED_CHUNK_SIZE);
+       UINTN   Bytes = MIN (BufferSize - Copied, PACKED_CHUNK_SIZE - Offset);
+-      Status = ReadPackedChunk (Index);
++      UINT8 *ChunkPtr = NULL;
++      Status = ReadPackedChunk (Index, &ChunkPtr);
+       if (EFI_ERROR (Status)) {
+         return Status;
+       }
+-      CopyMem ((UINT8 *)Buffer + Copied, mChunkCache + Offset, Bytes);
++      CopyMem ((UINT8 *)Buffer + Copied, ChunkPtr + Offset, Bytes);
+       Copied += Bytes;
+       Position += Bytes;
+     }
+@@ -208,47 +230,45 @@
+   RamBlockFlush
+ };
+ 
++
++STATIC CONST EFI_GUID mDiagVarGuid = {
++  0x12345678, 0x9ABC, 0x4DEF, { 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 }
++};
++
++STATIC VOID SaveRamDiag (CONST CHAR16 *Msg) {
++  gRT->SetVariable (L"UniXNURamDiag", (EFI_GUID *)&mDiagVarGuid,
++                    EFI_VARIABLE_BOOTSERVICE_ACCESS,
++                    (StrLen (Msg) + 1) * sizeof (CHAR16), (VOID *)Msg);
++}
++
+ STATIC
+ VOID
+-PublishInitrd (
+-  IN CONST VOID  *Fdt
++PublishRange (
++  IN UINT64  Start,
++  IN UINT64  End,
++  IN CONST CHAR16 *Tag
+   )
+ {
+   EFI_STATUS  Status;
+-  INT32       Chosen;
+-  CONST VOID  *StartProp;
+-  CONST VOID  *EndProp;
+-  INT32       StartLength;
+-  INT32       EndLength;
+-  UINT64      Start;
+-  UINT64      End;
+   EFI_HANDLE  Handle;
+-
+-  Chosen = FdtPathOffset (Fdt, "/chosen");
+-  if (Chosen < 0) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\n"));
+-    return;
+-  }
+-
+-  StartProp = FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength);
+-  EndProp   = FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength);
+-  if ((StartProp == NULL) || (EndProp == NULL) ||
+-      ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))
+-  {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\n"));
+-    return;
+-  }
+-
+-  Start = ReadCells (StartProp, StartLength / 4);
+-  End   = ReadCells (EndProp, EndLength / 4);
+-  if (End <= Start) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\n", Start, End));
+-    return;
+-  }
++  CHAR16      Diag[160];
+ 
+   mRamBase = (UINT8 *)(UINTN)Start;
+   mSourceBytes = (UINTN)(End - Start);
+   mLogicalBytes = End - Start;
++
++  if ((mSourceBytes >= PACKED_HEADER_SIZE) && (CompareMem (mRamBase, "UNXNFAT1", 8) != 0)) {
++    UINTN Scan;
++    for (Scan = 0; Scan + PACKED_HEADER_SIZE <= mSourceBytes; Scan++) {
++      if ((mRamBase[Scan] == 'U') && (CompareMem (mRamBase + Scan, "UNXNFAT1", 8) == 0)) {
++        mRamBase += Scan;
++        mSourceBytes -= Scan;
++        mLogicalBytes = mSourceBytes;
++        break;
++      }
++    }
++  }
++
+   if ((mSourceBytes >= PACKED_HEADER_SIZE) && (CompareMem (mRamBase, "UNXNFAT1", 8) == 0)) {
+     UINT32 ChunkSize = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + 16));
+     mLogicalBytes = ReadUnaligned64 ((CONST UINT64 *)(mRamBase + 8));
+@@ -257,41 +277,34 @@
+         (mLogicalBytes > 1024ULL * 1024 * 1024) || ((mLogicalBytes % RAM_BLOCK_SIZE) != 0) ||
+         (mChunkCount != (mLogicalBytes + PACKED_CHUNK_SIZE - 1) / PACKED_CHUNK_SIZE) ||
+         ((UINT64)PACKED_HEADER_SIZE + (UINT64)mChunkCount * 8 > mSourceBytes)) {
+-      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: invalid packed geometry\n"));
++      UnicodeSPrint (Diag, sizeof (Diag), L"%s: bad geom sz=%lu ch=%u", Tag, mLogicalBytes, mChunkCount);
++      SaveRamDiag (Diag);
+       return;
+     }
+     Status = gBS->LocateProtocol (&gEfiDecompressProtocolGuid, NULL, (VOID **)&mDecompress);
+     if (EFI_ERROR (Status)) {
+-      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: decompressor %r\n", Status));
++      UnicodeSPrint (Diag, sizeof (Diag), L"%s: no decompress %r", Tag, Status);
++      SaveRamDiag (Diag);
+       return;
+     }
+     mChunkCache = AllocatePool (PACKED_CHUNK_SIZE);
+     if (mChunkCache == NULL) {
++      SaveRamDiag (L"alloc chunk cache fail");
+       return;
+     }
+-    Status = ReadPackedChunk (0);
++    { UINT8 *TmpPtr = NULL; Status = ReadPackedChunk (0, &TmpPtr); }
+     if (EFI_ERROR (Status)) {
+-      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: first packed chunk %r\n", Status));
++      UnicodeSPrint (Diag, sizeof (Diag), L"%s: chunk0 %r", Tag, Status);
++      SaveRamDiag (Diag);
+       return;
+     }
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed %lu decoded %lu chunks %u\n",
+-            (UINT64)mSourceBytes, mLogicalBytes, mChunkCount));
+-  }
+-
+-  //
+-  // The bootloader does not always end the initrd on a sector boundary: the
+-  // nubia NX769J hands over an end address whose low bits are 0x430. Round the
+-  // published length up instead of refusing the ramdisk; the bytes between the
+-  // real end and the rounded end are inside the RAM the bootloader reserved for
+-  // the initrd, and the volume is read-only.
+-  //
+-  if ((mLogicalBytes % RAM_BLOCK_SIZE) != 0) {
+-    UINT64  Rounded = (mLogicalBytes + RAM_BLOCK_SIZE - 1) / RAM_BLOCK_SIZE * RAM_BLOCK_SIZE;
+-    DEBUG ((DEBUG_WARN, "UNIXNURAMDISK: initrd 0x%lx-0x%lx rounded to 0x%lx bytes\n", Start, End, Rounded));
+-    mLogicalBytes = Rounded;
++  } else {
++    UnicodeSPrint (Diag, sizeof (Diag), L"%s: no UNXNFAT1 at 0x%lx len=%lu head=%02x%02x%02x%02x",
++                   Tag, Start, (UINT64)mSourceBytes, mRamBase[0], mRamBase[1], mRamBase[2], mRamBase[3]);
++    SaveRamDiag (Diag);
++    return;
+   }
+ 
+-  mRamBase                = (UINT8 *)(UINTN)Start;
+   mMedia.MediaId          = 1;
+   mMedia.RemovableMedia   = FALSE;
+   mMedia.MediaPresent     = TRUE;
+@@ -311,7 +324,8 @@
+                   &mBlockIo,
+                   NULL
+                   );
+-  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd block device 0x%lx size 0x%lx %r\n", Start, End - Start, Status));
++  UnicodeSPrint (Diag, sizeof (Diag), L"%s: OK BlockIo %r blocks=%lu", Tag, Status, (UINT64)(mMedia.LastBlock + 1));
++  SaveRamDiag (Diag);
+ }
+ 
+ EFI_STATUS
+@@ -323,25 +337,44 @@
+ {
+   EFI_HOB_GUID_TYPE  *Hob;
+   UINT64             Dtb;
++  INT32              Chosen;
++  CONST VOID         *StartProp;
++  CONST VOID         *EndProp;
++  INT32              StartLength;
++  INT32              EndLength;
++  CHAR16             Diag[160];
++
++  // 1) Fast path: BootShim_V5 placed UNXNFAT1 in Payload_RAM (0xAF0000000)
++  if (CompareMem ((CONST VOID *)(UINTN)0xAF0000000ULL, "UNXNFAT1", 8) == 0) {
++    PublishRange (0xAF0000000ULL, 0xAF0000000ULL + 0x026435C0ULL, L"PAYRAM");
++    return EFI_SUCCESS;
++  }
+ 
++  // 2) Fallback: FDT /chosen/linux,initrd-start..end
+   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+   if (Hob == NULL) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
++    SaveRamDiag (L"NO_PAYRAM & NO_ENTRY_HOB");
+     return EFI_SUCCESS;
+   }
+-
+-  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {
+-    return EFI_COMPROMISED_DATA;
+-  }
+-
+   Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
+   if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
++    UnicodeSPrint (Diag, sizeof (Diag), L"NO_PAYRAM & BAD_DTB x0=0x%lx", Dtb);
++    SaveRamDiag (Diag);
+     return EFI_SUCCESS;
+   }
+-
+-  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: device tree at 0x%lx, %u bytes\n", Dtb, (UINT32)FdtTotalSize ((VOID *)(UINTN)Dtb)));
+-
+-  PublishInitrd ((VOID *)(UINTN)Dtb);
++  Chosen = FdtPathOffset ((VOID *)(UINTN)Dtb, "/chosen");
++  if (Chosen < 0) {
++    UnicodeSPrint (Diag, sizeof (Diag), L"NO_PAYRAM & NO_CHOSEN dtb=0x%lx", Dtb);
++    SaveRamDiag (Diag);
++    return EFI_SUCCESS;
++  }
++  StartProp = FdtGetProp ((VOID *)(UINTN)Dtb, Chosen, "linux,initrd-start", &StartLength);
++  EndProp   = FdtGetProp ((VOID *)(UINTN)Dtb, Chosen, "linux,initrd-end", &EndLength);
++  if ((StartProp == NULL) || (EndProp == NULL)) {
++    UnicodeSPrint (Diag, sizeof (Diag), L"NO_PAYRAM & NO_INITRD dtb=0x%lx", Dtb);
++    SaveRamDiag (Diag);
++    return EFI_SUCCESS;
++  }
++  PublishRange (ReadCells (StartProp, StartLength / 4), ReadCells (EndProp, EndLength / 4), L"INITRD");
+   return EFI_SUCCESS;
+ }
+--- UniXNUPkg/Library/UniXNULib/Main.c.orig.bak	2026-12-19 14:44:18.594881189 +0800
++++ UniXNUPkg/Library/UniXNULib/Main.c	2026-12-19 15:23:44.461025543 +0800
+@@ -117,6 +117,14 @@
+     (UINT32)Config.KitsLoaded,
+     (UINT32)Stats.AcpiInstalled
+     );
++  {
++    EFI_GUID DiagGuid = { 0x12345678, 0x9ABC, 0x4DEF, { 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
++    CHAR16   DiagBuf[160];
++    UINTN    DiagSz = sizeof (DiagBuf);
++    if (!EFI_ERROR (gRT->GetVariable (L"UniXNURamDiag", &DiagGuid, NULL, &DiagSz, DiagBuf))) {
++      UnicodeSPrint (Ui.Info, sizeof (Ui.Info), L"DIAG: %s", DiagBuf);
++    }
++  }
+ 
+   Countdown = TRUE;
+   for ( ; ;) {
+@@ -164,6 +172,15 @@
+     // countdown so a broken default cannot loop on a machine with input.
+     //
+     UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);
++    {
++      // Re-read UniXNURamDiag so DarwinBoot failure details appear on menu
++      EFI_GUID DiagGuid = { 0x12345678, 0x9ABC, 0x4DEF, { 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
++      CHAR16   DiagBuf[160];
++      UINTN    DiagSz = sizeof (DiagBuf);
++      if (!EFI_ERROR (gRT->GetVariable (L"UniXNURamDiag", &DiagGuid, NULL, &DiagSz, DiagBuf))) {
++        UnicodeSPrint (Ui.Info, sizeof (Ui.Info), L"DIAG: %s", DiagBuf);
++      }
++    }
+     UniXNULog ("menu: entry %u returned %r", (UINT32)Index, Status);
+     gBS->SetWatchdogTimer (0, 0, 0, NULL);
+     Countdown = FALSE;
+--- DarwinBootPkg/Driver/DarwinBoot.c.orig.bak	2026-12-19 14:54:12.486936762 +0800
++++ DarwinBootPkg/Driver/DarwinBoot.c	2026-12-19 15:23:44.454793081 +0800
+@@ -6,6 +6,7 @@
+ #include <Library/DebugLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Library/PrintLib.h>
+ #include <Library/UefiLib.h>
+ #include <Guid/HobList.h>
+@@ -255,7 +256,7 @@
+       if ((Index - Name == sizeof ("com.apple.kernel") - 1) &&
+           (CompareMem (Data + Offset + Name, "com.apple.kernel", sizeof ("com.apple.kernel")) == 0)) {
+         if (Found || (U32 (Data + Header + 12) != 2) ||
+-            (U32 (Data + Header + 8) != U32 (Data + 8)) ||
++            ((U32 (Data + Header + 8) & 0x00ffffff) != (U32 (Data + 8) & 0x00ffffff)) ||
+             ((U32 (Data + Header + 24) & 0x80000000) == 0)) { return EFI_LOAD_ERROR; }
+         Found = TRUE;
+         Status = ParseKernelHeader (Data, Size, Header, &Member);
+@@ -287,7 +288,7 @@
+ 
+ STATIC
+ BOOLEAN
+-AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset)
++AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, UINT64 *WindowFloor, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset)
+ {
+   UINT32 Properties;
+   UINT32 Children;
+@@ -299,6 +300,7 @@
+   UINTN  AddonCandidate;
+   UINTN  PolicyCandidate;
+   UINTN  MemoryCandidate;
++  UINTN  FloorCandidate;
+   UINTN  ExcludedCandidate;
+   UINTN  ExcludedLength;
+   UINTN  InputsCandidate;
+@@ -312,6 +314,7 @@
+   AddonCandidate = MAX_UINTN;
+   PolicyCandidate = MAX_UINTN;
+   MemoryCandidate = MAX_UINTN;
++  FloorCandidate = MAX_UINTN;
+   ExcludedCandidate = MAX_UINTN;
+   ExcludedLength = 0;
+   InputsCandidate = MAX_UINTN;
+@@ -356,6 +359,11 @@
+       if ((MemoryCandidate != MAX_UINTN) || (Length != 8)) { return FALSE; }
+       MemoryCandidate = *Offset;
+     }
++    // The lowest address the window may start at (MemoryWindow.h DarwinWindowStart): one 64-bit value, 0 for none.
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-floor") == 0) {
++      if ((FloorCandidate != MAX_UINTN) || (Length != 8)) { return FALSE; }
++      FloorCandidate = *Offset;
++    }
+     // The table the loader fills with the ranges of the window XNU must not use (MemoryWindow.h): empty pairs.
+     if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-excluded") == 0) {
+       if ((ExcludedCandidate != MAX_UINTN) || (Length < 16) || (Length & 15) ||
+@@ -398,6 +406,10 @@
+     *WindowSize = U64 (Data + MemoryCandidate);
+     if (!DarwinWindowSizeValid (*WindowSize)) { return FALSE; }
+   }
++  if (FloorCandidate != MAX_UINTN) {
++    if ((Path != 1) || (*WindowFloor != 0)) { return FALSE; }
++    *WindowFloor = U64 (Data + FloorCandidate);
++  }
+   if (ExcludedCandidate != MAX_UINTN) {
+     if ((Path != 1) || (*ExcludedOffset != MAX_UINTN)) { return FALSE; }
+     *ExcludedOffset = ExcludedCandidate;
+@@ -409,11 +421,20 @@
+   }
+   if (Children > (Size - *Offset) / 8) { return FALSE; }
+   for (Index = 0; Index < Children; Index++) {
+-    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset)) { return FALSE; }
++    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, WindowFloor, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset)) { return FALSE; }
+   }
+   return TRUE;
+ }
+ 
++// A floor is honoured by the window with excluded ranges only (AllocateSpan). The single-run window of a tree
++// without the table has no floor; such a tree is refused, so the window never lies below a floor the tree asks for.
++STATIC
++BOOLEAN
++AdtWindowConsistent (UINT64 WindowFloor, UINTN ExcludedOffset)
++{
++  return (WindowFloor == 0) || (ExcludedOffset != MAX_UINTN);
++}
++
+ STATIC
+ BOOLEAN
+ ValidTrustCaches (CONST UINT8 *Data, UINTN Size)
+@@ -452,12 +473,12 @@
+   UINT32     Version;
+   UINTN      Attempt;
+ 
+-  for (Attempt = 0; Attempt < 3; Attempt++) {
++  for (Attempt = 0; Attempt < 16; Attempt++) {
+     *Size = *Capacity;
+     Status = gBS->GetMemoryMap (Size, *Map, Key, Stride, &Version);
+     if (Status != EFI_BUFFER_TOO_SMALL) { return Status; }
+     if (*Map != NULL) { FreePool (*Map); }
+-    *Capacity = *Size + 48 * sizeof (EFI_MEMORY_DESCRIPTOR);
++    *Capacity = *Size + 256 * sizeof (EFI_MEMORY_DESCRIPTOR);
+     *Map = AllocatePool (*Capacity);
+     if (*Map == NULL) { return EFI_OUT_OF_RESOURCES; }
+   }
+@@ -595,11 +616,11 @@
+ }
+ 
+ // The window of a kernel that accepts excluded ranges (MemoryWindow.h): the start with the most usable memory
+-// inside WindowSize bytes. Only the head is allocated. The rest of the window is whatever the final memory map
+-// leaves usable, so the firmware keeps the memory it needs until ExitBootServices.
++// inside WindowSize bytes, at or above WindowFloor. Only the head is allocated. The rest of the window is whatever
++// the final memory map leaves usable, so the firmware keeps the memory it needs until ExitBootServices.
+ STATIC
+ EFI_STATUS
+-AllocateSpan (KERNEL *Kernel, UINT64 WindowSize, UINT64 HeadSize, EFI_PHYSICAL_ADDRESS *Address)
++AllocateSpan (KERNEL *Kernel, UINT64 WindowSize, UINT64 WindowFloor, UINT64 HeadSize, EFI_PHYSICAL_ADDRESS *Address)
+ {
+   EFI_MEMORY_DESCRIPTOR *Map;
+   EFI_STATUS            Status;
+@@ -622,7 +643,7 @@
+   SkipAddress = 0;
+   for (;;) {
+     Candidate = DarwinWindowStart (Map, Size, Stride, BLOCK_SIZE, Kernel->Base & (BLOCK_SIZE - 1), HeadSize, WindowSize,
+-                                   SkipUsable, SkipAddress, &Usable);
++                                   WindowFloor, SkipUsable, SkipAddress, &Usable);
+     if (Candidate == 0) { Status = EFI_OUT_OF_RESOURCES; break; }
+     SkipUsable = Usable;
+     SkipAddress = Candidate;
+@@ -630,7 +651,7 @@
+     if (!EFI_ERROR (Status)) { *Address = Candidate; break; }
+   }
+   if (EFI_ERROR (Status)) {
+-    UnicodeSPrint (Line, sizeof (Line), L"NO WINDOW %lx HEAD %lx", WindowSize, HeadSize);
++    UnicodeSPrint (Line, sizeof (Line), L"NO WINDOW %lx HEAD %lx FLOOR %lx", WindowSize, HeadSize, WindowFloor);
+     DiagDraw (Line, 0);
+   }
+   FreePool (Map);
+@@ -638,8 +659,8 @@
+ }
+ 
+ // The image behind the kernel: boot arguments, device tree, RAM disk, trust caches, GPU addon, root policies.
+-// Every boundary is aligned to at most 16 KiB, so the bytes used are the same at every address that has the
+-// kernel's offset inside a 2 MiB block.
++// Every boundary is aligned to 16 KiB (which is also 4 KiB aligned), so 16K and 4K XNU kernels alike receive
++// page-aligned regions and the bytes used are the same at every address with the kernel's offset inside 2 MiB.
+ STATIC
+ VOID
+ PlaceImage (
+@@ -654,9 +675,9 @@
+   )
+ {
+   Layout->Args = ALIGN_VALUE (Address + Kernel->End - Kernel->Base, SIZE_16KB);
+-  Layout->Tree = Layout->Args + EFI_PAGE_SIZE;
+-  Layout->Ramdisk = ALIGN_VALUE (Layout->Tree + TreeSize, EFI_PAGE_SIZE);
+-  Layout->TrustCache = Layout->Ramdisk + RamdiskBytes;
++  Layout->Tree = Layout->Args + SIZE_16KB;
++  Layout->Ramdisk = ALIGN_VALUE (Layout->Tree + TreeSize, SIZE_16KB);
++  Layout->TrustCache = ALIGN_VALUE (Layout->Ramdisk + RamdiskBytes, SIZE_16KB);
+   Layout->Addon = ALIGN_VALUE (Layout->TrustCache + TrustCacheSize, SIZE_16KB);
+   Layout->Policy = ALIGN_VALUE (Layout->Addon + AddonSize, SIZE_16KB);
+   Layout->Used = ALIGN_VALUE (Layout->Policy + PolicySize, SIZE_16KB) - Address;
+@@ -937,6 +958,7 @@
+ {
+   EFI_STATUS                      Status;
+   EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Fs;
++  UINT32                           DbStep;
+   EFI_FILE_PROTOCOL               *Root;
+   VOID                            *Image;
+   VOID                            *Tree;
+@@ -956,6 +978,7 @@
+   UINT64                          TreeAddress;
+   UINT64                          Used;
+   UINT64                          WindowSize;
++  UINT64                          WindowFloor;
+   UINT64                          RamdiskAddress;
+   UINTN                           RamdiskOffset;
+   UINTN                           RamdiskBytes;
+@@ -1046,8 +1069,12 @@
+   if (EFI_ERROR (Status)) { return Status; }
+   Status = Fs->OpenVolume (Fs, &Root);
+   if (EFI_ERROR (Status)) { return Status; }
++  DbStep = 1;
++  DEBUG ((DEBUG_ERROR, "\fDB: step1 read kernel %s\n", Request->KernelPath));
+   Status = ReadFile (Root, Request->KernelPath, KERNEL_LIMIT, &Image, &ImageSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  DbStep = 2;
++  DEBUG ((DEBUG_ERROR, "DB: step2 kernel %lu B, parsing...\n", (UINT64)ImageSize));
+   Status = ParseKernel (Image, ImageSize, &Kernel);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   Length = StrSize (Request->KernelPath);
+@@ -1055,6 +1082,8 @@
+   if (TreePath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
+   CopyMem (TreePath, Request->KernelPath, Length);
+   StrCatS (TreePath, Length / sizeof (CHAR16) + 11, L".adt");
++  DbStep = 3;
++  DEBUG ((DEBUG_ERROR, "DB: step3 parse OK, read ADT %s\n", TreePath));
+   Status = ReadFile (Root, TreePath, SIZE_16MB, &Tree, &TreeSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   Offset = 0;
+@@ -1063,6 +1092,7 @@
+   AddonOffset = MAX_UINTN;
+   PolicyOffset = MAX_UINTN;
+   WindowSize = 0;
++  WindowFloor = 0;
+   KeepPacked = FALSE;
+   ExcludedOffset = MAX_UINTN;
+   ExcludedCapacity = 0;
+@@ -1070,9 +1100,12 @@
+   OutsideOffset = MAX_UINTN;
+   OutsideCapacity = 0;
+   if (!FindOutsideTable (Tree, TreeSize, &OutsideOffset, &OutsideCapacity)) { OutsideOffset = MAX_UINTN; }
+-  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &WindowFloor, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtWindowConsistent (WindowFloor, ExcludedOffset)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
++  DbStep = 4;
++  DEBUG ((DEBUG_ERROR, "DB: step4 ADT OK (%lu B) win=0x%lx floor=0x%lx excl=%lu out=%lu\n", (UINT64)TreeSize, WindowSize, WindowFloor, (UINT64)ExcludedCapacity, (UINT64)OutsideCapacity));
+   if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
+   if (Request->Ramdisk != NULL) {
+     if ((RamdiskOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + RamdiskOffset) != 0) ||
+@@ -1134,7 +1167,7 @@
+   }
+   Status = ReadBootVideo (Video);
+   if (EFI_ERROR (Status)) { goto Fail; }
+-  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
++  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, SIZE_16KB);
+   if (ExcludedOffset == MAX_UINTN) {
+     Status = AllocateWindow (&Kernel, WindowSize, &Address);
+     Allocated = WindowSize;
+@@ -1178,14 +1211,14 @@
+       if (AutoMap != NULL) { FreePool (AutoMap); }
+     }
+     PlaceImage (BLOCK_SIZE + (Kernel.Base & (BLOCK_SIZE - 1)), &Kernel, TreeSize, RamdiskBytes, TrustCacheSize, AddonSize, PolicySize, &Layout);
+-    HeadSize = ALIGN_VALUE (Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), EFI_PAGE_SIZE);
+-    Status = AllocateSpan (&Kernel, WindowSize, HeadSize, &Address);
++    HeadSize = ALIGN_VALUE (Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), SIZE_16KB);
++    Status = AllocateSpan (&Kernel, WindowSize, WindowFloor, HeadSize, &Address);
+     if (EFI_ERROR (Status) && (WindowSize != ConfigWindowSize)) {
+       Print (L"DARWINBOOT: window auto 0x%lx failed (%r), falling back to config 0x%lx\n",
+              (UINT64)WindowSize, Status, (UINT64)ConfigWindowSize);
+       WindowSize = ConfigWindowSize;
+-      HeadSize = ALIGN_VALUE (Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), EFI_PAGE_SIZE);
+-      Status = AllocateSpan (&Kernel, WindowSize, HeadSize, &Address);
++      HeadSize = ALIGN_VALUE (Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), SIZE_16KB);
++      Status = AllocateSpan (&Kernel, WindowSize, WindowFloor, HeadSize, &Address);
+     }
+     Allocated = HeadSize;
+   }
+@@ -1327,6 +1360,7 @@
+              DarwinRangeSize ((UINT8 *)(UINTN)(TreeAddress + OutsideOffset), Index));
+     }
+   }
++  DbStep = 5;
+   if (ExcludedOffset != MAX_UINTN) {
+     // The table as this map gives it; the map ExitBootServices accepts decides the one XNU reads.
+     Excluded = (UINT8 *)(UINTN)(TreeAddress + ExcludedOffset);
+@@ -1370,8 +1404,15 @@
+           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 8)),
+           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 12))));
+   DEBUG ((DEBUG_ERROR, "CurrentEL %lu  SCTLR_EL1 0x%lx  TCR_EL1 0x%lx\n", DarwinCurrentEl () >> 2, READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1)));
+-  DEBUG ((DEBUG_ERROR, "ID_AA64MMFR0_EL1 0x%lx  (PARange %lu, 4 KiB granule %a)\n", READ_SYSREG (id_aa64mmfr0_el1),
+-          READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
++  {
++    UINT64  Mmfr0 = READ_SYSREG (id_aa64mmfr0_el1);
++    UINT64  TGran4 = (Mmfr0 >> 28) & 0xF;
++    UINT64  TGran16 = (Mmfr0 >> 20) & 0xF;
++    DEBUG ((DEBUG_ERROR, "ID_AA64MMFR0_EL1 0x%lx  (PARange %lu, TGran4 %lu [%a], TGran16 %lu [%a])\n",
++            Mmfr0, Mmfr0 & 0xF,
++            TGran4, (TGran4 == 0xF) ? "NOT supported" : "supported",
++            TGran16, (TGran16 != 0) ? "supported" : "NOT supported"));
++  }
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green square in the bottom-right\ncorner marks the loader handoff before the kernel branch.\n"));
+   for (Attempt = 0; Attempt < 3; Attempt++) {
+@@ -1379,6 +1420,7 @@
+     Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+     if (EFI_ERROR (Status)) {
+       if (Attempt == 0) { goto Fail; }
++      DEBUG ((DEBUG_ERROR, "EBS FAIL(GetMap): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+       CpuDeadLoop ();
+     }
+     // No boot service runs between this map and ExitBootServices, so the records and the tables describe the
+@@ -1413,6 +1455,7 @@
+     if ((Excluded != NULL) &&
+         !DescribeWindow (Map, MapSize, Stride, Address, WindowSize, HeadSize, Excluded, ExcludedCapacity, Args, &ExcludedCount)) {
+       if (Attempt == 0) { Status = EFI_LOAD_ERROR; goto Fail; }
++      DEBUG ((DEBUG_ERROR, "EBS FAIL(DescribeWindow): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+       CpuDeadLoop ();
+     }
+     Status = gBS->ExitBootServices (mImage, Key);
+@@ -1432,11 +1475,22 @@
+       DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, HeadSize, Video[0], Video[2] * Video[4]);
+       CpuDeadLoop ();
+     }
+-    if (Status != EFI_INVALID_PARAMETER) { CpuDeadLoop (); }
++    if (Status != EFI_INVALID_PARAMETER) {
++      DEBUG ((DEBUG_ERROR, "EBS FAIL(ExitBootServices): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
++      CpuDeadLoop ();
++    }
+   }
++  DEBUG ((DEBUG_ERROR, "EBS FAIL(Exhausted): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+   CpuDeadLoop ();
+   return EFI_ABORTED;
+ Fail:
++  {
++    EFI_GUID DiagGuid = { 0x12345678, 0x9ABC, 0x4DEF, { 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
++    CHAR16   DiagMsg[128];
++    UnicodeSPrint (DiagMsg, sizeof (DiagMsg), L"DB FAIL step=%u status=%r", DbStep, Status);
++    gRT->SetVariable (L"UniXNURamDiag", &DiagGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS, StrSize (DiagMsg), DiagMsg);
++    DEBUG ((DEBUG_ERROR, "DB: FAIL step=%u status=%r\n", DbStep, Status));
++  }
+   if (Root != NULL) { Root->Close (Root); }
+   if (Image != NULL) { FreePool (Image); }
+   if (Tree != NULL) { FreePool (Tree); }
