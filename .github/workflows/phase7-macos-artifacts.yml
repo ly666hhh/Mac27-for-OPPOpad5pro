@@ -86,8 +86,10 @@ jobs:
         run: |
           OUT="out/iceland/macos-27.3-26C5035r/iceland_macos"
           mkdir -p "$OUT/runtime"
-          OS_DMG=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from unixnu import cli, config, ipsw; ctx = config.Context(cli.parser().parse_args(["status", "-D", "../UniXNU-iceland"])); print(ipsw.Ipsw(ctx).disk_image("OS"))')
+          python3 -c 'import sys; sys.path.insert(0, "scripts"); from pathlib import Path; from unixnu import cli, config, ipsw; ctx = config.Context(cli.parser().parse_args(["status", "-D", "../UniXNU-iceland"])); Path("/tmp/os_dmg.txt").write_text(str(ipsw.Ipsw(ctx).disk_image("OS")))'
+          OS_DMG=$(cat /tmp/os_dmg.txt)
           echo "OS_DMG=$OS_DMG"
+          ls -lh "$OS_DMG"
           sudo python3 "$OUT/tree/scripts/make-macos-data-seed.py" \
             "$OS_DMG" "$OUT/runtime/data.dbr" \
             --gib "${{ inputs.data_gib }}" \
