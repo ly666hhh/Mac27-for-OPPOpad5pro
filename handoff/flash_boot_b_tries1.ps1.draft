@@ -1,0 +1,256 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+    DRAFT ONLY — OPD2511 _b-slot (inactive) Stage-3 candidate flash with tries=1.
+
+.DESCRIPTION
+    This file intentionally has the .draft suffix and was NEVER executed by the
+    offline Phase 5 agent. It is submitted for Antigravity final review and
+    explicit human approval only.
+
+    Target layout: current active Android slot is _a. This draft writes ONLY the
+    idle boot_b payload partition (/dev/block/by-name/boot_b -> /dev/block/sde56),
+    switches the boot slot through the official AIDL IBootControl transaction
+    setActiveBootSlot(1) (transaction code 9), then changes ONLY byte 54
+    (Qualcomm attr) of GPT entry #55 (boot_b) from 0x3f to 0x0f (tries=1),
+    updates primary+backup GPT header/entry CRC32s, writes those five-sector
+    GPT windows back, and reads them back to verify all CRCs and attr54=0x0f.
+
+    Hard safety guards:
+      1. ro.boot.slot_suffix == _a, _a isSlotMarkedSuccessful(0)==1,
+         getSnapshotMergeStatus()==0 (and getActiveBootSlot()==0).
+      2. Never writes boot_a, init_boot_a/b, vbmeta*, uefi*, recovery*, vendor_boot*,
+         super, userdata or any other partition; payload dd target is fixed to
+         /dev/block/by-name/boot_b and must resolve to /dev/block/sde56.
+      3. Slot switch uses official AIDL:
+             service call android.hardware.boot.IBootControl/default 9 i32 1
+         before reading/patching boot_b attr54.
+      4. GPT patch is rejected unless boot_b (entry #55) attr54 == 0x3f after the
+         AIDL switch; only that single byte becomes 0x0f.
+      5. Primary and backup GPT header CRCs and partition-array CRC are recomputed
+         and both header + entry windows are read back and verified.
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$ImagePath,
+    [string]$Adb = "D:\Oppo Connect\daemon\bin\adb.exe",
+    [switch]$IHaveHumanApproval
+)
+
+$ErrorActionPreference = "Stop"
+if (-not $IHaveHumanApproval) {
+    throw "DRAFT NOT ARMED: obtain Antigravity review + explicit human approval, remove .draft deliberately, and pass -IHaveHumanApproval only when authorized."
+}
+if (-not (Test-Path -LiteralPath $ImagePath -PathType Leaf)) { throw "Image not found: $ImagePath" }
+if (-not (Test-Path -LiteralPath $Adb -PathType Leaf)) { throw "adb not found: $Adb" }
+
+# Bind to the exact reviewed candidate produced in handoff/ (uefi-chunks compressed).
+$ExpectedSha = "92c8a677a65f64a367c2abe9dcd29df3872dad804209631a7ad4232ce61d5822"
+$ExpectedBytes = 41566208
+$BootPartMax = 100663296  # 96 MiB boot_a/boot_b partition on OPD2511
+$image = Get-Item -LiteralPath $ImagePath
+$imageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ImagePath).Hash.ToLowerInvariant()
+if ($image.Length -ne $ExpectedBytes) { throw "Candidate size mismatch: $($image.Length) != $ExpectedBytes" }
+if ($imageHash -ne $ExpectedSha) { throw "Candidate SHA-256 mismatch: $imageHash != $ExpectedSha" }
+if ($image.Length -gt $BootPartMax) { throw "Candidate does not fit boot_b partition" }
+
+# --- Read-only preflight: ADB, slot property, partition symlink -----------------
+$devs = (& $Adb devices 2>&1) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "adb devices failed: $devs" }
+if ($devs -notmatch "(?m)\tdevice\s*$") { throw "No authorized ADB device in state 'device'" }
+
+$slot = ((& $Adb shell getprop ro.boot.slot_suffix 2>&1) -join "").Trim()
+if ($LASTEXITCODE -ne 0 -or $slot -ne "_a") {
+    throw "SAFETY ABORT: expected active Android on _a, got '$slot'"
+}
+$readlinkOut = ((& $Adb shell "su -c 'readlink -f /dev/block/by-name/boot_b'" 2>&1) -join "`n").Trim()
+if ($LASTEXITCODE -ne 0 -or $readlinkOut -notmatch "(?m)^/dev/block/sde56$") {
+    throw "SAFETY ABORT: boot_b did not resolve to /dev/block/sde56 (got '$readlinkOut')"
+}
+
+# Read-only official IBootControl AIDL queries. Method order in AIDL:
+#  1 getActiveBootSlot, 2 getCurrentSlot, 3 getNumberSlots,
+#  4 getSnapshotMergeStatus, 5 getSuffix, 6 isSlotBootable,
+#  7 isSlotMarkedSuccessful, 8 markBootSuccessful, 9 setActiveBootSlot, ...
+function Invoke-BootAidl([int]$Code, [string]$Args = "") {
+    $cmd = "service call android.hardware.boot.IBootControl/default $Code"
+    if ($Args) { $cmd = "$cmd $Args" }
+    $out = ($cmd + "`n") | & $Adb shell "su" 2>&1
+    $text = ($out -join "`n")
+    if ($LASTEXITCODE -ne 0) { throw "AIDL $Code failed (exit $LASTEXITCODE): $text" }
+    if ($text -match "(?i)exception|securityexception|error:|does not exist|\bfailed\b") {
+        throw "AIDL $Code returned an error: $text"
+    }
+    return [pscustomobject]@{ Text = $text }
+}
+function Get-AidlLastWord([string]$Text) {
+    $matches = [regex]::Matches($Text, '(?i)\b[0-9a-f]{8}\b')
+    if ($matches.Count -lt 1) { throw "Cannot parse service call Parcel output (fail closed): $Text" }
+    return [Convert]::ToUInt32($matches[$matches.Count - 1].Value, 16)
+}
+
+$a = Invoke-BootAidl 1 ""                      # getActiveBootSlot()
+if ((Get-AidlLastWord $a.Text) -ne 0) { throw "SAFETY ABORT: IBootControl getActiveBootSlot != 0 (_a)" }
+$a = Invoke-BootAidl 7 "i32 0"                 # isSlotMarkedSuccessful(0)
+if ((Get-AidlLastWord $a.Text) -ne 1) { throw "SAFETY ABORT: _a is not marked successful (expected 1)" }
+$a = Invoke-BootAidl 4 ""                      # getSnapshotMergeStatus()
+if ((Get-AidlLastWord $a.Text) -ne 0) { throw "SAFETY ABORT: MergeStatus != 0 (MERGE_STATUS_NONE)" }
+
+$tmp = Join-Path $env:TEMP "opd2511_boot_b_tries1"
+if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$remoteImg = "/data/local/tmp/opd2511_boot_b_new.img"
+$remotePri = "/data/local/tmp/opd2511_pri5_b.bin"
+$remoteBak = "/data/local/tmp/opd2511_bak5_b.bin"
+$remotePriNew = "/data/local/tmp/opd2511_pri5_b_new.bin"
+$remoteBakNew = "/data/local/tmp/opd2511_bak5_b_new.bin"
+
+# --- Step 1: write ONLY boot_b payload and verify exact readback hash -----------
+& $Adb push -- $ImagePath $remoteImg
+if ($LASTEXITCODE -ne 0) { throw "adb push failed" }
+$s1 = @'
+set -e
+IMG=/data/local/tmp/opd2511_boot_b_new.img
+BOOTB=/dev/block/by-name/boot_b
+SZ=$(wc -c < "$IMG")
+[ "$(readlink -f "$BOOTB")" = "/dev/block/sde56" ] || { echo "BOOT_B_TARGET_MISMATCH"; exit 1; }
+BB=$(cat /sys/class/block/sde56/size)
+BB_BYTES=$((BB * 512))
+[ "$SZ" -le "$BB_BYTES" ] || { echo "IMAGE_TOO_LARGE_FOR_BOOT_B"; exit 1; }
+dd if="$IMG" of="$BOOTB" bs=4096 conv=fsync 2>&1 | tail -n 2
+sync
+H1=$(sha256sum "$IMG" | awk '{print $1}')
+BLOCKS=$(( (SZ + 4095) / 4096 ))
+H2=$(dd if="$BOOTB" bs=4096 count="$BLOCKS" 2>/dev/null | head -c "$SZ" | sha256sum | awk '{print $1}')
+echo "BOOT_B_SOURCE_SHA256=$H1"
+echo "BOOT_B_READBACK_SHA256=$H2"
+[ "$H1" = "$H2" ] || { echo "BOOT_B_HASH_MISMATCH"; exit 1; }
+echo "BOOT_B_WRITE_VERIFIED=1"
+'@ -replace "`r`n", "`n"
+$s1 | & $Adb shell "su"
+if ($LASTEXITCODE -ne 0) { throw "Failed writing/verifying boot_b" }
+
+# --- Step 2: official AIDL switch to slot 1 (B); must precede GPT attr editing -
+$sw = Invoke-BootAidl 9 "i32 1"                # setActiveBootSlot(1)
+$a = Invoke-BootAidl 1 ""                      # getActiveBootSlot() must now be 1
+if ((Get-AidlLastWord $a.Text) -ne 1) { throw "AIDL setActiveBootSlot(1) did not make B active" }
+
+# --- Step 3: read current primary+backup GPT windows (read-only) ----------------
+$sDump = @'
+set -e
+TOT=$(($(cat /sys/class/block/sde/size) / 8))
+dd if=/dev/block/sde of=/data/local/tmp/opd2511_pri5_b.bin bs=4096 skip=1 count=5 2>/dev/null
+dd if=/dev/block/sde of=/data/local/tmp/opd2511_bak5_b.bin bs=4096 skip=$((TOT - 5)) count=5 2>/dev/null
+chmod 644 /data/local/tmp/opd2511_pri5_b.bin /data/local/tmp/opd2511_bak5_b.bin
+'@ -replace "`r`n", "`n"
+$sDump | & $Adb shell "su"
+if ($LASTEXITCODE -ne 0) { throw "Failed reading GPT windows" }
+& $Adb pull -- $remotePri "$tmp\pri5.bin"
+if ($LASTEXITCODE -ne 0) { throw "adb pull primary GPT failed" }
+& $Adb pull -- $remoteBak "$tmp\bak5.bin"
+if ($LASTEXITCODE -ne 0) { throw "adb pull backup GPT failed" }
+
+# --- Step 4: validate GPT and change ONLY entry #55 (boot_b) attr54 0x3f->0x0f -
+$pyPatch = @'
+import struct, sys, zlib
+from pathlib import Path
+tmp = Path(sys.argv[1])
+pri = bytearray((tmp / "pri5.bin").read_bytes())
+bak = bytearray((tmp / "bak5.bin").read_bytes())
+assert len(pri) == 20480 and len(bak) == 20480, "GPT window size mismatch"
+def check_gpt(hdr, entries, label):
+    sig, rev, hsz, hcrc, res, cur, alt, first_u, last_u, guid, part_lba, num_e, esz, ecrc = struct.unpack_from("<8sIIIIQQQQ16sQIII", hdr, 0)
+    assert sig == b"EFI PART" and num_e == 128 and esz == 128, label + " geometry"
+    calc_h = zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:hsz]) & 0xffffffff
+    assert hcrc == calc_h, f"{label} header CRC32 mismatch: stored={hcrc:#x} calc={calc_h:#x}"
+    calc_e = zlib.crc32(entries[:128 * 128]) & 0xffffffff
+    assert ecrc == calc_e, f"{label} entry CRC32 mismatch: stored={ecrc:#x} calc={calc_e:#x}"
+    return hsz
+pri_hdr, pri_ent = pri[0:4096], pri[4096:20480]
+bak_ent, bak_hdr = bak[0:16384], bak[16384:20480]
+hp = check_gpt(pri_hdr, pri_ent, "PRE_PRI")
+hb = check_gpt(bak_hdr, bak_ent, "PRE_BAK")
+assert pri_ent == bak_ent, "primary and backup partition arrays differ"
+off = 55 * 128
+name = pri_ent[off + 56:off + 128].decode("utf-16le").rstrip("\x00")
+assert name == "boot_b", f"entry #55 is {name!r}, expected 'boot_b'"
+assert pri_ent[off + 54] == 0x3f, f"boot_b attr54 after AIDL switch is 0x{pri_ent[off + 54]:02x}, expected 0x3f"
+before = bytes(pri_ent)
+pri_ent[off + 54] = 0x0f
+bak_ent[off + 54] = 0x0f
+# Prove no other partition entry byte was changed.
+changed = [i for i, (a, b) in enumerate(zip(before, pri_ent)) if a != b]
+assert changed == [off + 54], f"unexpected changed bytes: {changed}"
+for hdr, ent, hsz in ((pri_hdr, pri_ent, hp), (bak_hdr, bak_ent, hb)):
+    struct.pack_into("<I", hdr, 88, zlib.crc32(ent[:128 * 128]) & 0xffffffff)
+    struct.pack_into("<I", hdr, 16, 0)
+    struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:hsz]) & 0xffffffff)
+check_gpt(pri_hdr, pri_ent, "POST_PRI")
+check_gpt(bak_hdr, bak_ent, "POST_BAK")
+(tmp / "pri5_new.bin").write_bytes(bytes(pri_hdr) + bytes(pri_ent))
+(tmp / "bak5_new.bin").write_bytes(bytes(bak_ent) + bytes(bak_hdr))
+print("GPT_TRIES_1_OK boot_b entry=55 attr54=0x0f primary+backup CRC32 verified")
+'@
+$pyPatch | python - "$tmp"
+if ($LASTEXITCODE -ne 0) { throw "GPT CRC32 verify/patch failed" }
+
+# --- Step 5: write patched primary+backup GPT windows to raw sde only -----------
+& $Adb push -- "$tmp\pri5_new.bin" $remotePriNew
+if ($LASTEXITCODE -ne 0) { throw "adb push pri5_new failed" }
+& $Adb push -- "$tmp\bak5_new.bin" $remoteBakNew
+if ($LASTEXITCODE -ne 0) { throw "adb push bak5_new failed" }
+$s2 = @'
+set -e
+TOT=$(($(cat /sys/class/block/sde/size) / 8))
+dd if=/data/local/tmp/opd2511_pri5_b_new.bin of=/dev/block/sde bs=4096 seek=1 count=5 conv=fsync 2>/dev/null
+dd if=/data/local/tmp/opd2511_bak5_b_new.bin of=/dev/block/sde bs=4096 seek=$((TOT - 5)) count=5 conv=fsync 2>/dev/null
+sync
+dd if=/dev/block/sde of=/data/local/tmp/opd2511_pri5_after.bin bs=4096 skip=1 count=5 2>/dev/null
+dd if=/dev/block/sde of=/data/local/tmp/opd2511_bak5_after.bin bs=4096 skip=$((TOT - 5)) count=5 2>/dev/null
+chmod 644 /data/local/tmp/opd2511_pri5_after.bin /data/local/tmp/opd2511_bak5_after.bin
+'@ -replace "`r`n", "`n"
+$s2 | & $Adb shell "su"
+if ($LASTEXITCODE -ne 0) { throw "Failed writing patched GPT windows" }
+& $Adb pull -- /data/local/tmp/opd2511_pri5_after.bin "$tmp\pri5_after.bin"
+if ($LASTEXITCODE -ne 0) { throw "adb pull primary GPT readback failed" }
+& $Adb pull -- /data/local/tmp/opd2511_bak5_after.bin "$tmp\bak5_after.bin"
+if ($LASTEXITCODE -ne 0) { throw "adb pull backup GPT readback failed" }
+
+# --- Step 6: post-write readback verification (CRCs + attr54=0x0f) --------------
+$pyVerify = @'
+import struct, sys, zlib
+from pathlib import Path
+tmp = Path(sys.argv[1])
+pri = (tmp / "pri5_after.bin").read_bytes()
+bak = (tmp / "bak5_after.bin").read_bytes()
+assert len(pri) == 20480 and len(bak) == 20480
+pri_hdr, pri_ent = pri[0:4096], pri[4096:20480]
+bak_ent, bak_hdr = bak[0:16384], bak[16384:20480]
+def check_gpt(hdr, entries, label):
+    sig, rev, hsz, hcrc, res, cur, alt, first_u, last_u, guid, part_lba, num_e, esz, ecrc = struct.unpack_from("<8sIIIIQQQQ16sQIII", hdr, 0)
+    assert sig == b"EFI PART" and num_e == 128 and esz == 128, label
+    calc_h = zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:hsz]) & 0xffffffff
+    calc_e = zlib.crc32(entries[:128 * 128]) & 0xffffffff
+    assert hcrc == calc_h, f"{label} header CRC32 readback mismatch"
+    assert ecrc == calc_e, f"{label} entry CRC32 readback mismatch"
+check_gpt(pri_hdr, pri_ent, "AFTER_PRI")
+check_gpt(bak_hdr, bak_ent, "AFTER_BAK")
+assert pri_ent == bak_ent, "readback primary/backup entries differ"
+off = 55 * 128
+assert pri_ent[off + 56:off + 128].decode("utf-16le").rstrip("\x00") == "boot_b"
+assert pri_ent[off + 54] == 0x0f, f"readback boot_b attr54=0x{pri_ent[off + 54]:02x}, expected 0x0f"
+assert pri == (tmp / "pri5_new.bin").read_bytes(), "primary GPT readback differs from patched image"
+assert bak == (tmp / "bak5_new.bin").read_bytes(), "backup GPT readback differs from patched image"
+print("GPT_READBACK_OK primary+backup CRC32 valid; boot_b entry#55 attr54=0x0f (tries=1)")
+'@
+$pyVerify | python - "$tmp"
+if ($LASTEXITCODE -ne 0) { throw "GPT readback verification failed" }
+
+# --- Clean remote temporary files only. No reboot is performed by this draft. ---
+$sClean = @'
+rm -f /data/local/tmp/opd2511_boot_b_new.img /data/local/tmp/opd2511_pri5_b*.bin /data/local/tmp/opd2511_bak5_b*.bin /data/local/tmp/opd2511_pri5_after.bin /data/local/tmp/opd2511_bak5_after.bin
+sync
+'@ -replace "`r`n", "`n"
+$sClean | & $Adb shell "su"
+
+Write-Host "DRAFT execution finished: boot_b written+hash-verified, official AIDL switched active slot to B, GPT entry #55 attr54 0x3f->0x0f, primary/backup CRC32 readback verified."
+Write-Host "No reboot was issued. Final review/human operator decides the next boot step."

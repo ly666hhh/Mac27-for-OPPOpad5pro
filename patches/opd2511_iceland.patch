@@ -1,0 +1,222 @@
+diff --git a/board.toml b/board.toml
+index 1038617..66f7a43 100644
+--- a/board.toml
++++ b/board.toml
+@@ -5,7 +5,7 @@ name = "iceland"
+ soc = "SM8850P"
+ soc_source = "sm8850"
+ os_profile = "macos-27.3-26C5035r"
+-description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM, 3392x2400)"
++description = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS, 3392x2400) on iceland reference board support"
+ kit = "iceland"
+ 
+ [userdata]
+@@ -107,7 +107,7 @@ volume = "ICELANDESP"
+ size_mib = 200
+ timeout = 1
+ loader = "firmware"
+-title = "UniXNU macOS (OPD2513)"
++title = "UniXNU macOS (OPD2511)"
+ tools = true
+ panic_screen = true
+ text_fixups = [
+@@ -163,3 +163,9 @@ unixnu = "../UniXNU"
+ 
+ [package.defconfig]
+ "macos-27.3-26C5035r" = "iceland_macos_defconfig"
++
++[bootimg.image]
++# OPD2511 96 MiB boot_b: the UniXNURamDiskDxe in uefi-iceland decodes the
++# UNXNFAT1 1 MiB Tiano-compressed payload container (ramdisk.py uefi-chunks).
++# A raw 200 MiB FAT payload makes a 211 MiB boot.img that cannot fit boot_b.
++ramdisk_compression = "uefi-chunks"
+diff --git a/configs/opd2511_bringup_defconfig b/configs/opd2511_bringup_defconfig
+new file mode 100644
+index 0000000..d4f1f42
+--- /dev/null
++++ b/configs/opd2511_bringup_defconfig
+@@ -0,0 +1,29 @@
++# OPD2511 minimal Stage-3 bring-up defconfig (macOS 27.3 / arm64e / 12 GB + 256 GB).
++# Derived from iceland_macos_defconfig without changing that original defconfig.
++# Keeps: core XNU, ArmDTPlatform, ArmCpu, SoftwareAES, XnuPrelink/GopFramebuffer
++# component selection (board.toml), CoreCrypto/Pthread source bootstrap, trust
++# cache runtime and the IcelandUfs/SourceStorage + rawdump/owner log chain.
++# Disables only the peripheral archives that depend on the absent macOS SDK /
++# GPU firmware on this offline Linux host (LegacyDisplay and Adreno840).
++CONFIG_XNU_BUILD_ARCHIVES=y
++CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
++CONFIG_XNU_SOURCE_CORECRYPTO14=y
++CONFIG_XNU_SOURCE_PTHREAD=y
++CONFIG_XNU_DT_PANIC_REGION=y
++CONFIG_XNU_ARMVIRT_PLATFORM=n
++CONFIG_XNU_ARM_DT_PLATFORM=y
++CONFIG_XNU_ARMCPU=y
++CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
++CONFIG_XNU_TRUST_CACHE_RUNTIME=y
++CONFIG_XNU_NATIVE_UFS=y
++CONFIG_XNU_SOURCE_STORAGE=y
++CONFIG_XNU_NATIVE_RAM_BLOCK=y
++CONFIG_XNU_OWNER_ROOT_AUDIT=y
++CONFIG_XNU_OWNER_ROOT_TRUST=y
++CONFIG_XNU_OWNER_CACHE_MOUNT=n
++CONFIG_XNU_OWNER_CACHE_STARTUP=n
++CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
++CONFIG_XNU_OWNER_BOOT_MANIFEST=n
++CONFIG_XNU_OWNER_DATA_MOUNT=n
++CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
++CONFIG_XNU_NATIVE_ADRENO=n
+diff --git a/dts/iceland.dts b/dts/iceland.dts
+index 2799d9c..4a2f5a4 100644
+--- a/dts/iceland.dts
++++ b/dts/iceland.dts
+@@ -2,18 +2,23 @@
+ /include/ "sm8850.dtsi"
+ 
+ /*
+- * OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM)
++ * OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS) on macOS 27.3
++ * Minimal OPD2511 adaptation of the iceland reference board DTS.
+  *
+- * Verified hardware values from live Phase 0 capture (evidence/phase0/live.dts & iomem.txt):
+- *   - Model: Qualcomm Technologies, Inc. Canoe MTP,iceland-O (OPD2513 / OP6547L1)
+- *   - RAM: 16 GB (MemTotal 15,792,500 kB; high clean RAM 0x08_c0000000..0x0b_ffdbefff)
++ * OPD2511-local evidence (evidence/device-dt.txt + evidence/device-iomem-cmdline.txt, 2026-12-16):
++ *   - Model: Qualcomm Technologies, Inc. Canoe MTP,iceland (OPD2511; iceland-reference suffix -O removed)
++ *   - RAM: 12 GB (MemTotal 11,716,172 kB; high clean System RAM 0x08_c0000000..0x0a_ffdbefff)
++ *   - High DRAM window used for ADT handoff: 8 GiB 0x08_c0000000..0x0a_ffffffff
++ *     (top ~64 MiB left outside the window; board.toml owned_memory_size stays 0x180000000 = 6 GiB)
++ *   - compatible intentionally retains oneplus,opd2513 / oneplus,iceland first so the
++ *     existing iceland board drivers keep matching; model/description identify OPD2511.
+  *   - Panel: dual-DSI XN251_P_D_A0024_vid (3392x2400 @ 120 Hz, KTZ8869 backlight)
+  *   - Splash FB: cont_splash_region @ 0xfc800000, size 0x2b00000 (43 MiB)
+  *   - Touch: novatek,nf_nt36536 on 1a80000.spi (qupv3_4_geni_se@1ac0000)
+  */
+ 
+ / {
+-	model = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1)";
++	model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 12 GB + 256 GB)";
+ 	compatible = "oneplus,opd2513", "oneplus,iceland", "qcom,canoep-mtp", "qcom,canoep", "qcom,canoe";
+ 
+ 	chosen {
+@@ -36,13 +41,16 @@
+ 	};
+ 
+ 	/*
+-	 * Primary contiguous clean DRAM window for UniXNU ADT handoff (12 GiB).
+-	 * Verified zero-hole System RAM 0x08_c0000000..0x0b_e4877fff in evidence/phase0/iomem.txt;
+-	 * low DDR banks (0x81960000..0xff7fffff) are adopted via DarwinBoot outside-memory ranges.
++	 * OPD2511 primary contiguous clean DRAM window for UniXNU ADT handoff: 8 GiB.
++	 * OPD2511-local evidence/device-dt.txt memory reg shows high System RAM to 0x0affdbefff
++	 * (12 GB SKU; MemTotal 11,716,172 kB), so the reference 12 GiB window is reduced to
++	 * 0x08c0000000..0x0affffffff, leaving the top ~64 MiB as margin.
++	 * Low DDR banks are adopted via DarwinBoot outside-memory ranges; board.toml
++	 * owned_memory_size remains 0x180000000 (6 GiB).
+ 	 */
+ 	memory@8c0000000 {
+ 		device_type = "memory";
+-		reg = <0x08 0xc0000000 0x03 0x00000000>;
++		reg = <0x08 0xc0000000 0x02 0x00000000>;
+ 	};
+ 
+ 	reserved-memory {
+diff --git a/package/build-iceland-adreno840.py b/package/build-iceland-adreno840.py
+index 9151d37..a3e282c 100644
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -139,6 +139,9 @@ def main():
+     parser.add_argument('--tree', type=Path, default=Path.cwd())
+     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
+     args = parser.parse_args()
++    if os.environ.get('XNU_NATIVE_ADRENO', '1') != '1':
++        print('build-iceland-adreno840: skipped (CONFIG_XNU_NATIVE_ADRENO != y)')
++        return
+ 
+     tree = args.tree.resolve()
+     device = args.device.resolve()
+diff --git a/package/build-iceland-legacy-display.py b/package/build-iceland-legacy-display.py
+index 9f1a1b7..85a92bb 100644
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -175,6 +175,9 @@ def main():
+     parser.add_argument('--tree', type=Path, default=Path.cwd())
+     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
+     args = parser.parse_args()
++    if os.environ.get('XNU_NATIVE_LEGACY_DISPLAY', '1') != '1':
++        print('build-iceland-legacy-display: skipped (CONFIG_XNU_NATIVE_LEGACY_DISPLAY != y)')
++        return
+ 
+     tree = args.tree.resolve()
+     device = args.device.resolve()
+diff --git a/patches/xnu-12377/iceland-4k-39bit-va.patch b/patches/xnu-12377/iceland-4k-39bit-va.patch
+index 2c8a098..ebc3877 100644
+--- a/patches/xnu-12377/iceland-4k-39bit-va.patch
++++ b/patches/xnu-12377/iceland-4k-39bit-va.patch
+@@ -113,7 +113,7 @@ index 944407c..0eccecb 100644
+  const struct page_table_attr pmap_pt_attr_16k = {
+  	.pta_level_info = pmap_table_level_info_16k,
+  	.pta_root_level = PMAP_TT_L1_LEVEL,
+-@@ -2283,7 +2354,11 @@ pmap_bootstrap(
++@@ -2318,10 +2389,14 @@ pmap_bootstrap(
+  	 *	Initialize the kernel pmap.
+  	 */
+  #if ARM_PARAMETERIZED_PMAP
+@@ -123,6 +123,9 @@ index 944407c..0eccecb 100644
+  	kernel_pmap->pmap_pt_attr = native_pt_attr;
+ +#endif
+  #endif /* ARM_PARAMETERIZED_PMAP */
++ #if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
++ 	kernel_pmap->pmap_pt_attr = &bcm2837_16k_kernel_pt_attr;
++ #endif
+  #if HAS_APPLE_PAC
+  	kernel_pmap->disable_jop = 0;
+ @@ -8066,6 +8141,10 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+diff --git a/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch b/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
+index fa54029..7b610e9 100644
+--- a/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
++++ b/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch
+@@ -38,12 +38,12 @@ index cd18d0d..1e622ec 100644
+  				PM_LOCK();
+  				fInterestedDrivers->appendNewInformee(powerDriver);
+ diff --git a/iokit/Kernel/IOWorkLoop.cpp b/iokit/Kernel/IOWorkLoop.cpp
+-index 1d93f46..da9e221 100644
++index a050a19..f48b665 100644
+ --- a/iokit/Kernel/IOWorkLoop.cpp
+ +++ b/iokit/Kernel/IOWorkLoop.cpp
+-@@ -707,6 +707,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+- 	} else if (IOEventSource::kActive & inEventSource->flags) {
++@@ -712,6 +712,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+  		result = true;
++ #endif
+  	} else if (controlG) {
+ +#if !__has_builtin(__builtin_load_member_function_pointer) && __has_feature(ptrauth_calls)
+ +		/* Without __builtin_load_member_function_pointer on arm64e ptrauth, OSMemberFunctionCast
+@@ -56,7 +56,7 @@ index 1d93f46..da9e221 100644
+  		void *  ptr1;
+  		void *  ptr2;
+  
+-@@ -716,6 +724,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
++@@ -721,6 +729,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+  		if (ptr1 == ptr2) {
+  			result = false;
+  		}
+diff --git a/patches/xnu-12377/series b/patches/xnu-12377/series
+index 937bc03..04d042d 100644
+--- a/patches/xnu-12377/series
++++ b/patches/xnu-12377/series
+@@ -1,4 +1,9 @@
+-# Device patch paths for OPD2513 (OnePlus Pad 3 Pro, SM8850P) on xnu-12377
++# Device patch paths for OPD2511 / iceland (SM8850P) on xnu-12377.
++# Rebased/adapted against UniXNU main 5bb4488 (2026-12-18); see handoff/REPORT.md.
++#
++# iceland-wifi-association-event.patch is intentionally removed: its content is
++# identical to upstream patches/xnu-12377/native-wifi-association-event.patch,
++# already applied by arch:patches/xnu/series (entry 78).
+ iceland-board-ufs-pac.patch
+ iceland-4k-39bit-va.patch
+ iceland-early-panic-diag.patch
+@@ -6,5 +11,4 @@ iceland-darwin26-lockdown-sysctl.patch
+ iceland-block-descriptor-pac.patch
+ iceland-arm64e-ptmf-workloop.patch
+ iceland-ufs-part-read.patch
+-iceland-wifi-association-event.patch
+ iceland-wifi-dma-normal-nc.patch

@@ -1,0 +1,105 @@
+OPD2511 macOS 27.3 (26C5035r) Route B — offline artifact manifest
+Generated: 2026-12-19 Asia/Shanghai (no device operation was performed)
+
+====================================================================
+1) FINAL MINIMAL STAGE-3 KERNEL — arm64e Mach-O FILESET
+====================================================================
+Path (offline build WSL ext4):
+  /home/hh/opd2511/unixnu-ws/UniXNU/out/iceland/macos-27.3-26C5035r/opd2511_bringup/kernel/kernel.macho
+Path (project copy in allowed out/ directory):
+  E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\out\OPD2511-Stage3-kernel.macho
+Size bytes: 142147584
+SHA-256: c3d4ed3fb18e15e7b51ec2425d3c7bda09af306e40884cddd9615c94d11894e4
+
+Mach-O checks:
+  file:
+    Mach-O 64-bit arm64e (caps: PAK00) filetype=12
+  llvm-objdump-18 --macho --private-header:
+    MH_MAGIC_64  ARM64  E (0xc0)  FILESET  ncmds=94  sizeofcmds=6840  flags=0x0
+  Python struct.unpack_from('<IiiIIIII', ...):
+    magic=0xfeedfacf cputype=0x0100000c (CPU_TYPE_ARM64_64)
+    cpusubtype=0xc0000002 (CPU_SUBTYPE_ARM64E | LIB64) cpu_subtype low byte=2
+    filetype=12 (MH_FILESET) ncmds=94 flags=0x0
+  kernel.json fields:
+    format=MH_FILESET, candidate_sha256=c3d4ed..., candidate_bytes=142147584,
+    collection_slide=0x1f000000000, runtime_qualified=false, loadable=false,
+    hardware_tested not claimed (boot.json/hardware_tested=false; never booted).
+Build log: handoff/logs/build_kernel.log (exit code handoff/logs/build_kernel.exit = 0)
+Selected config: UniXNU-iceland/configs/opd2511_bringup_defconfig (minimal Stage-3 fallback)
+
+====================================================================
+2) MINIMAL DIAGNOSTIC PAYLOAD (raw FAT seed packaged as ramdisk source)
+====================================================================
+Path (WSL ext4): /home/hh/opd2511/unixnu-ws/UniXNU/out/iceland/macos-27.3-26C5035r/opd2511_bringup/payload/payload.img
+Path (project copy in allowed out/): E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\out\OPD2511-Stage3-min-payload.img
+Size bytes: 209715200 (200 MiB)
+SHA-256: 85126f25cd56393dcd042ac883337c91ae281f302f11b5ac87f30e3612a28947
+Payload report: /home/hh/opd2511/unixnu-ws/UniXNU/out/iceland/macos-27.3-26C5035r/opd2511_bringup/payload/payload.json
+  kernel_sha256=c3d4ed... (original prelink input)
+  payload_kernel_sha256=7e9293739cbe6e742cb6b2659d96b3278534b4ce8a7788b79fada7247c437dd9
+    (panic-screen entry-probe copy patched by official payload build; NOT the top-level kernel hash)
+  adt_sha256=863c4568367eb2b18438c7eb058f547c84cd6d7ac4d672ca257e6a6cf8b32d70
+  kernel_args="-v serial=3 debug=0x14e vc-text=1 opd2513-panic-reboot=1"
+  trust_cache_sha256=null  gpu_addon_sha256=null  data_ramdisk_sha256=null
+  payload_sha256=85126f25...  payload_bytes=209715200
+  panic_screen=true, skip_setup=false, hardware_tested=false
+
+====================================================================
+3) COMPILED HARDWARE DEVICE TREE (used by payload & candidate boot.img)
+====================================================================
+Path (WSL build work): /home/hh/opd2511/unixnu-ws/UniXNU/out/iceland/macos-27.3-26C5035r/opd2511_bringup/device-tree/hardware.dtb
+Path (project copy in allowed out/): E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\out\OPD2511-Stage3-hardware.dtb
+Size bytes: 5879
+SHA-256: 172e85c6cd7085c71c802e11a2be944b00290cda0a2327fbbd0c2122a5afb5f2
+Compile log: handoff/logs/dtc.log (Phase 3 cpp+dtc test; identical bytes/hash),
+payload build command: handoff/logs/payload_build.log (official dtc invocation).
+
+====================================================================
+4) CANDIDATE TEST BOOT IMAGE — handoff/OPD2511-Stage3-Candidate.img
+====================================================================
+Path: E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\handoff\OPD2511-Stage3-Candidate.img
+Size bytes: 41566208 (~39.64 MiB; fits 96 MiB boot_b partition 100663296 B)
+SHA-256: 92c8a677a65f64a367c2abe9dcd29df3872dad804209631a7ad4232ce61d5822
+Boot report: E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\handoff\boot.json
+  image_sha256=92c8a677... matches file hash
+  image_bytes=41566208
+  ramdisk_encoding=uefi-chunks  ramdisk_bytes=40121792  ramdisk_decoded_bytes=209715200
+  header_version=4 kernel_address=0x0 tags_address=0x0
+  kernel_sha256=488cad0936ad2a2eda2f51857fd79bb77759569303df327c0c9015aab5a8abd6
+    (this is sha of the 32 KiB Android boot kernel field = gzip(BootShim+UEFI FD), not kernel.macho)
+  dtb_sha256=172e85c6...
+  shim_bytes=224
+  fd_sha256=58e0189941a8e23e14df0df6f2b9ed728eecd9820f9c70734a903199085d557e
+  selected_fd_sha256=58e0189941a8e23e14df0df6f2b9ed728eecd9820f9c70734a903199085d557e
+  hardware_tested=false
+  compatibility={}
+Bootimg log: handoff/logs/bootimg.log and handoff/logs/bootimg.console.log (BOOTIMG_EXIT=0)
+File type (`file`): Android bootimg, kernel (0x26435c0); magic `ANDROID!` and all sections were round-trip verified by bootimg.verify().
+NOTE: The first raw-FAT attempt was 211156992 B (>96 MiB boot_b) and is recorded as
+      handoff/logs/boot_raw_211m.json / bootimg_raw_attempt1.log; it MUST NOT be flashed.
+      Only the 41566208 B uefi-chunks candidate hash above is bound in the draft script.
+
+====================================================================
+5) SUPPORTING ARTIFACT / INPUT HASHES
+====================================================================
+UEFI firmware volume used (read-only input, not modified):
+  E:\hl\MyDocuments\deepseek-harness\default-workspace\opd2511-port\out\Mu-iceland-UNIXNU.img
+  size=2752512  sha256=7644a8acdf2b2672132c3672fa70dead9e7e0ea369bf2129980be782d9ed70e3 (untouched)
+UEFI FD (WSL uefi-iceland, read-only):
+  /home/hh/opd2511/uefi-iceland/Build/icelandPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
+  size=3145728 sha256=58e0189941a8e23e14df0df6f2b9ed728eecd9820f9c70734a903199085d557e
+IPSW kernelcache (decompressed, cached under out/ipsw/26C5035r):
+  /home/hh/opd2511/unixnu-ws/UniXNU/out/ipsw/26C5035r/kernelcache.decompressed
+  size=124518400  sha256=d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9
+  (matches profile macos-27.3-26C5035r kernelcache_sha256)
+Phase 1 manifest (pre-existing, untouched):
+  handoff/phase1_firmware_manifest.txt sha256=39f6a08966da3ce82dd4a3471d30e7ad4dc32b0146e9e369bfa7d933e516bfcf
+
+====================================================================
+6) DRAFT FLASH SCRIPT — NOT EXECUTED
+====================================================================
+handoff/flash_boot_b_tries1.ps1.draft
+Only PowerShell AST syntax check was run: PS1_PARSE_OK tokens=865 errors=0.
+No ADB/fastboot/device command was ever executed by the agent. This file is not
+a deliverable binary/image; do not run until Antigravity final review + explicit
+human approval.

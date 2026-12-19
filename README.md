@@ -19,21 +19,27 @@ OPPO Pad 5 Pro（`OPD2511` / `OP6546L1`，12 GB RAM + 256 GB UFS 4.1，Qualcomm 
   - 修复 `FrameBufferSerialPortLib.c` 全帧刷缓存导致 Gunyah WDT 超时（见 `uefi-patches/FrameBufferSerialPortLib-fast-flush.patch`）。
   - 切换纯开源 EDK2/Mu-Silicium DXE + `SimpleFbDxe`（3392×2400），解决高通闭源 `ClockDxe`/`PmicDxe` 白屏问题并接入 `UniXNUPkg` / `DarwinBootPkg`（见 `uefi-patches/uefi-iceland-opd2511.patch`）。
   - 真机稳定进入 `UniXNU 0.1.0` 图形引导菜单并通过 PSCI + `tries=1` 无损回安卓。
-- [x] **Phase 1 本机固件提取与 `_a` 槽备份**：78 个本机固件与新 `_a` 槽只读备份已完成本地留存（SHA-256 清单见 `handoff/phase1_firmware_manifest.txt`）。
-- [ ] **Phase 2–5（进行中，路线 B）**：基于本机实测设备树重建 `UniXNU-sm8850-common` 并完成 WSL2 下 `xnu-12377` `kernel.macho` 编译与审核（执行细则见 `docs/OPD2511_macOS_路线B_执行指导书.md`）。
-- [ ] **最终双系统分区与 macOS 27.3 安装**：待 Stage-3 内核在空闲槽跑通后再划出 `sda16`（`unixnu`）。
+- [x] **Phase 1 本机固件提取与 `_a` 槽备份**：78 个本机固件、实时 1.85 MB `/sys/firmware/fdt` 与新 `_a` 槽只读备份已完成本地留存（SHA-256 清单见 `handoff/phase1_firmware_manifest.txt`）。
+- [x] **Phase 2–5 离线构建与终审闭环（路线 B）**：
+  - WSL2 Linux `arm64e` XNU 编译工具链（clang 24 + ld64-956.6 + migcom/iig/lzfse）部署完成并修复 2 处上游 Linux `arm64e` 构建兼容问题（见 `patches/opd2511_unixnu_linux_compat.patch`）。
+  - 重建纯源码 Format 2 SoC 仓库 `UniXNU-sm8850-common/`；经本机实时 `/sys/firmware/fdt` 逐项复核，8 核 Oryon V3 MPIDR、timer PPI、GIC、UART、UFS、Adreno 840 GPU/GMU/SMMU（含 26 组 IRQ）全部 **100% 一致**，`dtc` 编译 0 error，低段 DMA 窗口与 52 个静态 `reserved-memory` 零冲突。
+  - 完成 178 个 `xnu-12377` 补丁 0 reject 应用并与官方 macOS 27.3（`26C5035r`）`kernelcache` 完成 prelink，产出 142 MB 合法 `arm64e` `MH_FILESET` 最小诊断内核（`opd2511_bringup_defconfig`），并使用真机验证过的 `DEBUG_CLANGPDB` UEFI FD 与本机 FDT 重新打包出 40.89 MiB `UNXNFAT1` 压缩 Stage-3 测试镜像（待双槽就绪后真机首测）。
+- [ ] **Stage-3 真机首测 & 完整外设 `iceland_macos_defconfig` 编译**：恢复完整 A/B 双槽后用 `tries=1` 实机测试 Stage-3；补齐 `IOKit/graphics/IOGraphicsTypes.h` 推进全外设内核。
+- [ ] **最终双系统分区与 macOS 27.3 安装**：待 Stage-3 内核实机跑通后再划出 `sda16`（`unixnu`）。
 
 ## 目录结构
 
 | 路径 | 说明 |
 | --- | --- |
+| `UniXNU-sm8850-common/` | 自建 SM8850P Format 2 SoC 源码仓库（`soc.toml`、`sm8850.config`、`sm8850.dtsi`、`patches/xnu-12377/`） |
+| `patches/` | `OPD2511` 12+256 对 `UniXNU-iceland` 的适配 diff、Linux `arm64e` 构建兼容补丁与最小首启链接桩 |
 | `docs/OPD2511_UniXNU_UEFI_存档说明.md` | 当前环境状态、UEFI 成果、已踩坑与安全红线存档 |
 | `docs/OPD2511_macOS_路线B_执行指导书.md` | 路线 B 离线重建 `UniXNU-sm8850-common` 与编译 `kernel.macho` 执行指导书 |
 | `docs/UEFI移植报告.md` | Mu-Silicium UEFI 移植排错记录 |
 | `docs/BINARIES来源取证报告.md` | UEFI 二进制来源核查记录 |
 | `uefi-patches/` | 实机验证通过的纯源码 UEFI 补丁与上游基线 commit |
-| `handoff/phase1_firmware_manifest.txt` | 本机 78 个固件与新 `_a` 槽备份的纯文本 SHA-256 清单 |
-| `tools/flash_boot_a_tries1.ps1` | 旧 `_b` 活动槽布局下已验证的 `IBootControl` + `tries=1` 刷写脚本（归档参考，当前 `_a` 槽请勿直接运行） |
+| `handoff/` | 路线 B 审核报告、DTS 取证表、产物 SHA-256 清单与未执行的 `_b` 槽刷写草稿 |
+| `tools/flash_boot_a_tries1.ps1` | `_b` 活动槽布局下已验证的 `IBootControl` + `tries=1` 刷写脚本 |
 
 ## 致谢与上游参考
 

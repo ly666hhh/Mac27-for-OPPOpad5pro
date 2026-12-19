@@ -1,0 +1,24 @@
+# SM8850P (OPD2511) xnu-12377 SoC patch series.
+#
+# sheng-platform-power.patch:
+#   Adds the guarded XNU_SHENG_PMGR call after bsd_bufferinit() in
+#   bsd/kern/bsd_init.c. CONFIG_XNU_SHENG_PMGR stays unset, so the block compiles
+#   out and does not replace iceland's IcelandPlatformPower.cpp PE_halt_restart
+#   hook. It is a required source-context predecessor for os-profile patch
+#   zzz-boot-progress.patch (which inserts boot_progress_stage() lines inside
+#   that exact block). Content is byte-identical (LF normalized) to
+#   UniXNU-sm8550-common @ 507be685956d29a7e0f256f44547b732618c5375.
+sheng-platform-power.patch
+#
+# ptrauth-string-discriminator.patch:
+#   Linux-toolchain compatibility for arm64e: Apple clang's four-argument
+#   __ptrauth(..., "authenticates-null-values") is rejected by the pinned
+#   upstream LLVM 24 build. Guards that spelling with __apple_build_version__ and
+#   uses the three-argument type-discriminator form otherwise. Taken unchanged
+#   (LF normalized) from Emilelu/UniXNU-mondrian @ dbef68d61974ff5e39310f653d148679b9d67fda.
+ptrauth-string-discriminator.patch
+#
+# native-smp-secondary.patch is intentionally NOT included: upstream UniXNU
+# main @ 5bb4488 already carries arm64-aff2-mpidr-and-16cpus.patch, which sets
+# BCM2837 MAX_CPUS=16, masks AFF2/AFF1/AFF0 in ml_get_cpu_number(), and indexes
+# reset_vector over Aff0..Aff2.

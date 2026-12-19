@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * UniXNU-sm8850-common — Qualcomm SM8850P (CanoeP / Snapdragon 8 Elite Gen 5)
+ * Format 2 SoC hardware description for OPPO Pad 5 Pro (OPD2511).
+ *
+ * Provenance classes used in handoff/sm8850_dts_audit.md:
+ *   [L]  OPD2511-local: evidence/device-dt.txt or evidence/device-iomem-cmdline.txt
+ *   [L2] OPD2511-local auxiliary probe: scratch/opd2511/evidence/2026-12-15-adb-dt-values.txt
+ *        (read-only /proc/device-tree capture, serial redacted)
+ *   [R]  UniXNU-iceland @ 4600ec2: porting.toml and package/ driver source
+ *   [X]  Same-SoC (OPD2513) runtime-FDT cross-check only (out/dtb_from_img.bin,
+ *        which was extracted from out/Mu-iceland.img). These values are NOT
+ *        OPD2511-local proof and remain flagged for OPD2511-local confirmation.
+ *
+ * No value in this file was copied from sm8550.dtsi.
+ */
+
+/dts-v1/;
+
+/ {
+	/* Required Format 2 root identity (same SM8850P SoC as the iceland reference). */
+	compatible = "qcom,sm8850p", "qcom,canoep", "qcom,canoe";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	/* [R] 8 Oryon V3 cores: 6x M at MPIDR 0x000..0x500, 2x P at 0x10000..0x10100;
+	 * [L2] timebase 19.2 MHz; [X] arm,armv8 compatible string (also used by OPD2513). */
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+		timebase-frequency = <19200000>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0000>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0100>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0200>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0300>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu4: cpu@400 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0400>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu5: cpu@500 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x0500>;
+			enable-method = "psci";
+			unixnu,cluster-type = "E";
+		};
+
+		cpu6: cpu@10000 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x10000>;
+			enable-method = "psci";
+			unixnu,cluster-type = "P";
+		};
+
+		cpu7: cpu@10100 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0x00 0x10100>;
+			enable-method = "psci";
+			unixnu,cluster-type = "P";
+		};
+	};
+
+	/* [R] PSCI 1.0 through SMC. */
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/* [X] Four architected PPIs; values are identical to the same-SoC OPD2513
+	 * runtime FDT (PPI 13/14/11/10, level-low 0xff08). OPD2511-local dtree capture
+	 * is missing, so this is flagged rather than claimed as local proof.
+	 * clock-frequency is [L2]/[R] 19.2 MHz. */
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <1 13 0xff08>, <1 14 0xff08>, <1 11 0xff08>, <1 10 0xff08>;
+		clock-frequency = <19200000>;
+		always-on;
+	};
+
+	soc@0 {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* [L] GICD 0x17000000-0x1700ffff, GICR 0x17080000-0x1727ffff in OPD2511
+		 * /proc/iomem; [L2] exact reg pair and redistributor-stride 0x40000. */
+		gic: interrupt-controller@17000000 {
+			compatible = "arm,gic-v3";
+			unixnu,adt-name = "intc";
+			#interrupt-cells = <3>;
+			#address-cells = <0>;
+			interrupt-controller;
+			reg = <0x00 0x17000000 0x00 0x10000>,
+			      <0x00 0x17080000 0x00 0x200000>;
+			redistributor-stride = <0x00 0x40000>;
+		};
+
+		/* [L] 0xa9c000-0xa9ffff in OPD2511 /proc/iomem; stdout path in iceland.dts.
+		 * [X] compatible and SPI 0x343 are cross-checked on the same-SoC OPD2513 FDT
+		 * and are not yet confirmed by an OPD2511-local DT read. */
+		serial@a9c000 {
+			compatible = "qcom,geni-debug-uart";
+			reg = <0x00 0xa9c000 0x00 0x4000>;
+			interrupts = <0 0x343 4>;
+			status = "okay";
+		};
+
+		/* [L] 0x1d80000-0x1d81fff in OPD2511 /proc/iomem; [R] compatible. */
+		ufsphy_mem: phy@1d80000 {
+			compatible = "qcom,ufs-phy-qmp-v4-canoe";
+			unixnu,adt-name = "ufsphy";
+			reg = <0x00 0x1d80000 0x00 0x2000>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		/* [L] OPD2511 /proc/iomem: HC 1d84000-1d86fff (0x3000),
+		 * ICE 1d88000-1d9ffff (0x18000), MCQ-VS 1da4000-1da400f (0x10),
+		 * MCQ-SQD 1da5000-1da6fff (0x2000); [L2] exact reg tuple order;
+		 * [R] porting.toml records SPI 0x109. */
+		ufshc: ufshc@1d84000 {
+			compatible = "qcom,ufshc";
+			unixnu,adt-name = "ufshc";
+			reg = <0x00 0x1d84000 0x00 0x3000>,
+			      <0x00 0x1d88000 0x00 0x18000>,
+			      <0x00 0x1da5000 0x00 0x2000>,
+			      <0x00 0x1da4000 0x00 0x10>;
+			reg-names = "ufs_mem", "ice", "mcq_sqd", "mcq_vs";
+			interrupts = <0 0x109 4>;
+			phys = <&ufsphy_mem>;
+			phy-names = "ufsphy";
+			status = "disabled";
+		};
+
+		/* [R] IcelandGmu.h / IcelandGpuBoard.h give 0x3d00000/0x40000,
+		 * 0x3d50000/0x10000 and 0x3d9e000/0x2000.
+		 * [R] GPU IRQ: armcpu_spi_attach(332) is raw INTID 332 -> SPI 0x12c.
+		 * [X] second interrupt SPI 0x50, cx_dbgc and qdss_gfx ranges. */
+		gpu: gpu@3d00000 {
+			compatible = "qcom,adreno-gpu-gen8-2-1", "qcom,kgsl-3d0";
+			reg = <0x00 0x3d00000 0x00 0x40000>,
+			      <0x00 0x3d50000 0x00 0x10000>,
+			      <0x00 0x3d61000 0x00 0x3000>,
+			      <0x00 0x3d9e000 0x00 0x2000>,
+			      <0x00 0x11100000 0x00 0x80000>;
+			reg-names = "kgsl_3d0_reg_memory", "rscc", "cx_dbgc", "cx_misc", "qdss_gfx";
+			interrupts = <0 0x12c 4>, <0 0x50 4>;
+			interrupt-names = "kgsl_3d0_irq", "cx_host_irq";
+			/* [R] NativeAdrenoGpuContextBringup(..., slot0=0, sid0=0, slot1=1, sid1=1). */
+			iommus = <&gpu_smmu 0 0>, <&gpu_smmu 1 0>;
+			status = "disabled";
+		};
+
+		/* [R] IcelandGmu.h: 0x3d37000/0x68000, RSCC 0x3d50000/0x10000,
+		 * kGmuSlot=2, kGmuSid=5. [X] exact reg list and HFI/GMU interrupts. */
+		gmu: gmu@3d37000 {
+			compatible = "qcom,gen8-gmu";
+			reg = <0x00 0x3d37000 0x00 0x68000>,
+			      <0x00 0x3d40000 0x00 0x10000>;
+			reg-names = "gmu", "gmu_ao_blk_dec0";
+			interrupts = <0 0x130 4>, <0 0x131 4>;
+			interrupt-names = "hfi", "gmu";
+			iommus = <&gpu_smmu 5 0>;
+			status = "disabled";
+		};
+
+		/* [R] IcelandGpuBoard.h: 0x3da0000/0x40000 is kgsl-smmu (qsmmu-v500).
+		 * [X] interrupt list copied from the same-SoC OPD2513 runtime FDT;
+		 * the iceland driver programs this block directly and attaches no SMMU IRQ. */
+		gpu_smmu: iommu@3da0000 {
+			compatible = "qcom,qsmmu-v500", "qcom,adreno-smmu";
+			reg = <0x00 0x3da0000 0x00 0x40000>;
+			#iommu-cells = <2>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			dma-coherent;
+			interrupts = <0x0 0x2a2 0x4>, <0x0 0x2a6 0x4>, <0x0 0x2a7 0x4>, <0x0 0x2a8 0x4>, <0x0 0x2a9 0x4>, <0x0 0x2aa 0x4>, <0x0 0x2ab 0x4>, <0x0 0x2ac 0x4>, <0x0 0x2ad 0x4>, <0x0 0x2ae 0x4>, <0x0 0x2af 0x4>, <0x0 0x2b0 0x4>, <0x0 0x1a6 0x4>, <0x0 0x1dc 0x4>, <0x0 0x23e 0x4>, <0x0 0x23f 0x4>, <0x0 0x240 0x4>, <0x0 0x241 0x4>, <0x0 0x294 0x4>, <0x0 0x296 0x4>, <0x0 0x299 0x4>, <0x0 0x29a 0x4>, <0x0 0x29b 0x4>, <0x0 0x29d 0x4>, <0x0 0x29e 0x4>, <0x0 0x2bc 0x4>;
+			status = "disabled";
+		};
+	};
+};
