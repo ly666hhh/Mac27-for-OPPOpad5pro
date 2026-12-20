@@ -81,6 +81,20 @@ jobs:
           git -C "$NM" apply "$PATCH"
           git -C "$NM" diff --stat
 
+      - name: Apply Adreno 840 M2 PM4 Sysmem patch (pure text, on top of M1)
+        run: |
+          PATCH2="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0002-a840-pm4-sysmem.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
+          if grep -q "GIT binary patch" "$PATCH2" || grep -q "^Binary files " "$PATCH2"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          # 0002 is generated against the baseline + 0001-applied tree; it must apply cleanly in sequence.
+          git -C "$NM" apply --check "$PATCH2"
+          git -C "$NM" apply "$PATCH2"
+          echo "NativeMetal after M1+M2:"
+          git -C "$NM" diff --stat
+
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
         run: |
           python3 - << 'PY'
