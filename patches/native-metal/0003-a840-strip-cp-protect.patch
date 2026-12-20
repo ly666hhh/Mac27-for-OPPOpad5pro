@@ -1,0 +1,280 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index 4c529c33eb69da1883e36061ccd16c7c5ea52b85..2aaf2f80e447e66b2c6662096eafe4ad2ab87dfe 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -32,6 +32,12 @@ extern std::atomic<uint8_t> g_fast_sync_log_active;
+ void count_fast_sync_inv7(NmBarrierOrigin origin);
+ } // namespace detail
+ 
++// OPD2511 M2.1: A8XX (Adreno 840) CP_PROTECT write-block table (IcelandA840Protect[54]).
++// Entry encoding: base = e & 0x3ffff, mask_len = (e >> 18) & 0x1fff; protected inclusive range
++// [base, base + mask_len]. CP_PROTECT blocks every write to such registers (test17 prot=0x600e04
++// = UCHE_CACHE_WAYS 0x0e04). A8XX emitters drop these writes; kernel initializes them via MMIO.
++[[nodiscard]] bool a8xx_reg_cp_protected(uint32_t reg);
++
+ struct IbLimits {
+     uint32_t max_dwords_per_ib = 16384;
+     uint32_t max_bo_refs_per_ib = 256;
+@@ -326,6 +332,22 @@ public:
+         if (__builtin_expect(reg == 0 || reg > 0xFFFFu || count == 0 || count >= 0x7Fu || !values, 0)) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
++        // OPD2511 M2.1: on A8XX drop A8XX CP_PROTECT-covered register dwords. If a block straddles a
++        // protected range, emit unprotected dwords individually (no partial/bogus PKT4 headers).
++        if (is_a8xx()) {
++            bool any_blocked = false;
++            for (uint32_t i = 0; i < count; ++i) {
++                if (a8xx_reg_cp_protected(reg + i)) { any_blocked = true; break; }
++            }
++            if (any_blocked) {
++                for (uint32_t i = 0; i < count; ++i) {
++                    if (a8xx_reg_cp_protected(reg + i)) continue;
++                    const NmEmitStatus st = emit_pkt4(reg + i, values + i, 1u);
++                    if (__builtin_expect(st != NM_EMIT_OK, 0)) return st;
++                }
++                return NM_EMIT_OK;
++            }
++        }
+         break_sds_coalesce();
+         const NmEmitStatus st = claim_ib1_words(1u + count);
+         if (__builtin_expect(st != NM_EMIT_OK, 0)) return st;
+@@ -337,6 +359,10 @@ public:
+         if (__builtin_expect(reg.reg == 0 || reg.reg > 0xFFFFu, 0)) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
++        // OPD2511 M2.1: skip CP_PROTECT-covered static/non-context register writes on A8XX only.
++        if (is_a8xx() && a8xx_reg_cp_protected(reg.reg)) {
++            return NM_EMIT_OK;
++        }
+         break_sds_coalesce();
+         const NmEmitStatus st = claim_ib1_words(2u);
+         if (__builtin_expect(st != NM_EMIT_OK, 0)) return st;
+@@ -348,6 +374,10 @@ public:
+         if (__builtin_expect(reg_lo.reg == 0 || reg_lo.reg > 0xFFFFu, 0)) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
++        // OPD2511 M2.1: skip CP_PROTECT-covered 64-bit register pairs on A8XX only.
++        if (is_a8xx() && (a8xx_reg_cp_protected(reg_lo.reg) || a8xx_reg_cp_protected(reg_lo.reg + 1u))) {
++            return NM_EMIT_OK;
++        }
+         break_sds_coalesce();
+         const uint64_t combined = value | reg_lo.value;
+         const NmEmitStatus st = claim_ib1_words(3u);
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 7fbc1e77f7aab6aaa7893fc6ba35452ae3cb13a6..f23ae194cebba6d49ab2f59ffc66e929029c3b3a 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -11,6 +11,28 @@
+ 
+ namespace nm::pm4 {
+ 
++bool a8xx_reg_cp_protected(uint32_t reg) {
++    // IcelandA840Protect[54] verbatim from IcelandA840HwInit.h (CP_PROTECT_GLOBAL values).
++    static const uint32_t kIcelandA840Protect[54] = {
++        0x0e6c0008u, 0x022c03b4u, 0x807c0440u, 0x017c0580u, 0x847c05e0u, 0x0014074au,
++        0x006c0759u, 0x80280775u, 0x00000789u, 0x004c078cu, 0x80a40800u, 0x82bc0837u,
++        0x032408e7u, 0x830c08ecu, 0x894009b1u, 0x80200c07u, 0x00040ce0u, 0x00000df0u,
++        0x80000df1u, 0x80000e01u, 0xfffc0e03u, 0x83143c00u, 0x00e43cc6u, 0xfffc3d00u,
++        0x87fc8600u, 0x83fc8e00u, 0x00008f00u, 0x86f88f01u, 0x87fc9600u, 0x0b94981au,
++        0x87fc9e00u, 0x87fca600u, 0x8000a82eu, 0x8000ae00u, 0x8010ae02u, 0x8018ae08u,
++        0x82fcae10u, 0x00bcaed0u, 0x89fcaf00u, 0xfffcb600u, 0xfffcdc00u, 0x7ffcfc00u,
++        0x80fd8400u, 0x04fd8440u, 0xfffd8580u, 0xfffdb400u, 0x91ddf400u, 0x141df878u,
++        0x8ca5f930u, 0xfffdfd80u, 0x81fe7800u, 0x0e167880u, 0x80267882u, 0x80027c06u,
++    };
++    for (uint32_t e : kIcelandA840Protect) {
++        const uint32_t base = e & 0x3FFFFu;
++        const uint32_t mask_len = (e >> 18u) & 0x1FFFu;
++        if (reg >= base && reg <= base + mask_len) return true;
++    }
++    return false;
++}
++
++
+ namespace {
+ bool fast_sync_disabled() {
+     static const bool sDisabled = []() {
+@@ -841,7 +863,16 @@ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t
+     if (!segment_open_ || batch_.segments.empty()) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+-    const uint32_t total_dwords = 1u + static_cast<uint32_t>(count * 2u);
++    // OPD2511 M2.1: on A8XX skip pairs whose register is covered by IcelandA840Protect[].
++    size_t kept_count = count;
++    if (is_a8xx()) {
++        kept_count = 0;
++        for (size_t i = 0; i < count; ++i) {
++            if (!a8xx_reg_cp_protected(reg_vals[i].first)) ++kept_count;
++        }
++        if (kept_count == 0) return NM_EMIT_OK;
++    }
++    const uint32_t total_dwords = 1u + static_cast<uint32_t>(kept_count * 2u);
+     auto &seg = batch_.segments.back();
+     if (segment_bo_dwords(static_cast<uint64_t>(seg.word_count) + total_dwords,
+                           current_segment_ib2_dwords_) > limits_.max_dwords_per_ib) {
+@@ -849,6 +880,7 @@ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t
+     }
+     for (size_t i = 0; i < count; ++i) {
+         const uint32_t reg = reg_vals[i].first;
++        if (is_a8xx() && a8xx_reg_cp_protected(reg)) continue;
+         // A6xx/A7xx CP_CONTEXT_REG_BUNCH strictly forbids non-context & A2D registers:
+         // hardware context register banks are exclusively 0x8000..0xBFFF with bit 10 (0x0400) == 0.
+         if (reg < 0x8000u || reg >= 0xC000u || (reg & 0x0400u) != 0u) {
+@@ -856,13 +888,14 @@ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t
+         }
+     }
+     const uint32_t hdr = pm4_pkt7_hdr(static_cast<uint8_t>(CP_CONTEXT_REG_BUNCH),
+-                                      static_cast<uint16_t>(count * 2u));
++                                      static_cast<uint16_t>(kept_count * 2u));
+     break_sds_coalesce();
+     const size_t base = batch_.words.size();
+     batch_.words.resize(base + total_dwords);
+     uint32_t *dst = batch_.words.data() + base;
+     *dst++ = hdr;
+     for (size_t i = 0; i < count; ++i) {
++        if (is_a8xx() && a8xx_reg_cp_protected(reg_vals[i].first)) continue;
+         *dst++ = reg_vals[i].first;
+         *dst++ = reg_vals[i].second;
+     }
+@@ -2473,19 +2506,24 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         if (st != NM_EMIT_OK) return st;
+     }
+ 
+-    const uint32_t sp_0ce2_zero6[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+-    st = emit_pkt4(REG_A7XX_SP_UNKNOWN_0CE2, sp_0ce2_zero6, 6);
+-    if (st != NM_EMIT_OK) return st;
++    // OPD2511 M2.1: on A8XX these are CP_PROTECT-covered / kernel-owned non-context register tables
++    // (0x0ce2 = SP_UNKNOWN_0CE2 per task spec; 0xb606..0xb60a TPL1_BICUBIC_WEIGHTS_TABLE in entry #39).
++    // Do not emit from the user IB on A8XX; A740/A750 keep the original writes verbatim.
++    if (!is_a8xx()) {
++        const uint32_t sp_0ce2_zero6[6] = {0u, 0u, 0u, 0u, 0u, 0u};
++        st = emit_pkt4(REG_A7XX_SP_UNKNOWN_0CE2, sp_0ce2_zero6, 6);
++        if (st != NM_EMIT_OK) return st;
+ 
+-    const uint32_t bicubic_weights[5] = {
+-        static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 0, .dword = 0x00000000u).value),
+-        static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 1, .dword = 0x3fe05ff4u).value),
+-        static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 2, .dword = 0x3fa0ebeeu).value),
+-        static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 3, .dword = 0x3f5193edu).value),
+-        static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 4, .dword = 0x3f0243f0u).value),
+-    };
+-    st = emit_pkt4(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 0, .dword = 0u).reg, bicubic_weights, 5);
+-    if (st != NM_EMIT_OK) return st;
++        const uint32_t bicubic_weights[5] = {
++            static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 0, .dword = 0x00000000u).value),
++            static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 1, .dword = 0x3fe05ff4u).value),
++            static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 2, .dword = 0x3fa0ebeeu).value),
++            static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 3, .dword = 0x3f5193edu).value),
++            static_cast<uint32_t>(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 4, .dword = 0x3f0243f0u).value),
++        };
++        st = emit_pkt4(NM_PM4_PACK_A7_A8(is_a8xx(), TPL1_BICUBIC_WEIGHTS_TABLE_REG, 0, .dword = 0u).reg, bicubic_weights, 5);
++        if (st != NM_EMIT_OK) return st;
++    }
+ 
+     // 4. Adreno 740 static registers via PKT4 (matching Mesa tu6_init_static_regs & golden
+     //    Turnip captures; avoids emitting PKT4-only mode/cntl regs inside CP_CONTEXT_REG_BUNCH).
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index f819bc96646ccbd1630f242b88dd81b55d335964..4018c44ada53de892603018fe529e073c2071672 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -17,6 +17,34 @@ static bool a8xx_reg_allowed(uint32_t reg) {
+     return std::binary_search(std::begin(kA8xxAllowedRegs), std::end(kA8xxAllowedRegs), reg);
+ }
+ 
++// OPD2511 M2.1: IcelandA840Protect[54] (IcelandA840HwInit.h) — CP_PROTECT global write-block table.
++// Encoded entry: base = e & 0x3ffff; mask_len = (e >> 18) & 0x1fff; protected inclusive range
++// [base, base + mask_len]. Every write access to a register in any range is blocked by CP_PROTECT.
++static const uint32_t kIcelandA840Protect[54] = {
++    0x0e6c0008u, 0x022c03b4u, 0x807c0440u, 0x017c0580u, 0x847c05e0u, 0x0014074au,
++    0x006c0759u, 0x80280775u, 0x00000789u, 0x004c078cu, 0x80a40800u, 0x82bc0837u,
++    0x032408e7u, 0x830c08ecu, 0x894009b1u, 0x80200c07u, 0x00040ce0u, 0x00000df0u,
++    0x80000df1u, 0x80000e01u, 0xfffc0e03u, 0x83143c00u, 0x00e43cc6u, 0xfffc3d00u,
++    0x87fc8600u, 0x83fc8e00u, 0x00008f00u, 0x86f88f01u, 0x87fc9600u, 0x0b94981au,
++    0x87fc9e00u, 0x87fca600u, 0x8000a82eu, 0x8000ae00u, 0x8010ae02u, 0x8018ae08u,
++    0x82fcae10u, 0x00bcaed0u, 0x89fcaf00u, 0xfffcb600u, 0xfffcdc00u, 0x7ffcfc00u,
++    0x80fd8400u, 0x04fd8440u, 0xfffd8580u, 0xfffdb400u, 0x91ddf400u, 0x141df878u,
++    0x8ca5f930u, 0xfffdfd80u, 0x81fe7800u, 0x0e167880u, 0x80267882u, 0x80027c06u,
++};
++static uint32_t g_cp_protect_hit_count = 0;
++static bool a8xx_cp_protect_hit(uint32_t reg, int *out_idx) {
++    for (int i = 0; i < 54; ++i) {
++        const uint32_t e = kIcelandA840Protect[i];
++        const uint32_t base = e & 0x3FFFFu;
++        const uint32_t len = (e >> 18u) & 0x1FFFu;
++        if (reg >= base && reg <= base + len) {
++            if (out_idx) *out_idx = i;
++            return true;
++        }
++    }
++    return false;
++}
++
+ // OPD2511 M2 guard: every Type-4 register offset and every CP_CONTEXT_REG_BUNCH register emitted by
+ // the A840 Sysmem 3D + Clear + Compute IB must be a register that exists on A8XX in pinned Mesa a6xx.xml.
+ static uint32_t validate_a8xx_words(const std::vector<uint32_t> &words) {
+@@ -34,6 +62,13 @@ static uint32_t validate_a8xx_words(const std::vector<uint32_t> &words) {
+                     std::fprintf(stderr, "A8XX-invalid Type-4 register 0x%05x (pkt hdr 0x%08x)\n", reg, hdr);
+                     assert(false);
+                 }
++                int pidx = -1;
++                if (a8xx_cp_protect_hit(reg, &pidx)) {
++                    std::fprintf(stderr, "CP_PROTECT hit: Type-4 reg=0x%05x entry=%d e=0x%08x (base=0x%05x len=0x%x)\n",
++                                 reg, pidx, kIcelandA840Protect[pidx],
++                                 kIcelandA840Protect[pidx] & 0x3FFFFu, (kIcelandA840Protect[pidx] >> 18u) & 0x1FFFu);
++                    ++g_cp_protect_hit_count;
++                }
+                 ++checked;
+             }
+             i += 1u + cnt;
+@@ -48,6 +83,12 @@ static uint32_t validate_a8xx_words(const std::vector<uint32_t> &words) {
+                         std::fprintf(stderr, "A8XX-invalid CRB register 0x%05x (pkt hdr 0x%08x)\n", reg, hdr);
+                         assert(false);
+                     }
++                    int pidx = -1;
++                    if (a8xx_cp_protect_hit(reg, &pidx)) {
++                        std::fprintf(stderr, "CP_PROTECT hit: CRB reg=0x%05x entry=%d e=0x%08x\n",
++                                     reg, pidx, kIcelandA840Protect[pidx]);
++                        ++g_cp_protect_hit_count;
++                    }
+                     ++checked;
+                 }
+             }
+@@ -62,7 +103,7 @@ static uint32_t validate_a8xx_words(const std::vector<uint32_t> &words) {
+     return checked;
+ }
+ 
+-int main() {
++int main(int argc, char **argv) {
+     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
+     NmA740SamplerDescParams sp{};
+     sp.min_filter = NM_A740_FILTER_LINEAR;
+@@ -185,8 +226,20 @@ int main() {
+     st = w.finish(seg);
+     if (st != NM_EMIT_OK) return 6;
+     assert(!seg.words.empty());
++    if (argc > 1) {
++        // Optional raw PM4 word dump for offline evidence (not used by CI/test pass criteria).
++        if (FILE *f = std::fopen(argv[1], "wb")) {
++            std::fwrite(seg.words.data(), sizeof(uint32_t), seg.words.size(), f);
++            std::fclose(f);
++        }
++    }
+     const uint32_t checked = validate_a8xx_words(seg.words);
+     assert(checked > 50u);
++    if (g_cp_protect_hit_count != 0u) {
++        std::fprintf(stderr, "A840 IB emitted %u register offset(s) inside IcelandA840Protect[54] CP_PROTECT ranges\n",
++                     g_cp_protect_hit_count);
++        assert(false);
++    }
+     // RB_CCU_CNTL (0x8e07) is CP_PROTECT-guarded on A8XX; it must never be emitted by A840 IBs.
+     for (size_t i = 0; i + 1u < seg.words.size(); ++i) {
+         if ((seg.words[i] >> 28u) == 4u && (((seg.words[i] >> 8u) & 0x3FFFFu) <= 0x8e07u) &&
+@@ -195,7 +248,7 @@ int main() {
+             assert(false);
+         }
+     }
+-    std::printf("PASS: A840 M2 descriptors + Sysmem3D/Clear/Compute emission (words=%zu, A8XX regs checked=%u)\n",
+-                seg.words.size(), checked);
++    std::printf("PASS: A840 M2.1 descriptors + Sysmem3D/Clear/Compute emission (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++                seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
