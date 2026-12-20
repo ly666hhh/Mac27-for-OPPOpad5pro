@@ -1,0 +1,452 @@
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index 542dd992579a0d85fb5d83ccf9b944bac0f0579b..c80e5ccba75266bf2abb7635478ddbfaefd20c09 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -1467,7 +1467,9 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+                 A8XX_TEX_MEMOBJ_8_FLAG_BUFFER_LOGH(ubwc.flag_logh);
+         }
+         out_dwords[6] =
+-            A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(params->stride_bytes) |
++            // OPD2511 M2.3: A8XX TEX_LINE_OFFSET is in BITS (Mesa fd6_view.cc:365: `pitch * 8`);
++            // M2.2 stored bytes here, truncating the row stride by 8x on every A8XX 2D view.
++            A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(static_cast<uint32_t>(params->stride_bytes) * 8u) |
+             A8XX_TEX_MEMOBJ_6_MIN_LINE_OFFSET(pitchalign_rel) |
+             A8XX_TEX_MEMOBJ_6_MIPLVLS(mips - 1u);
+         uint64_t a8xx_min_slice = 0u;
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 6848b2a549eca60f85a188db15286dff637d36ac..cc9290e4ee93066bd12b1d406aac7efbafce78ae 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -8531,6 +8531,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         st = writer.emit_pkt4(sc_tl.reg, scissor, 2);
+                         if (st != NM_EMIT_OK) return st;
+                         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++                        if (writer.is_a8xx()) {
++                            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                            if (st != NM_EMIT_OK) return st;
++                        }
+                         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                         if (st != NM_EMIT_OK) return st;
+                         cur_va += chunk_bytes;
+@@ -8699,6 +8704,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     if (st != NM_EMIT_OK) return st;
+                     const auto blit0 = CP_BLIT_0(.op = BLIT_OP_SCALE);
+                     const uint32_t blit_w = static_cast<uint32_t>(blit0.value);
++                    if (writer.is_a8xx()) {
++                        // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                        st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                        if (st != NM_EMIT_OK) return st;
++                    }
+                     st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                     if (st != NM_EMIT_OK) return st;
+                     used_a2d = true;
+@@ -8894,6 +8904,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         if (st != NM_EMIT_OK) return st;
+ 
+                         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++                        if (writer.is_a8xx()) {
++                            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                            if (st != NM_EMIT_OK) return st;
++                        }
+                         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                         if (st != NM_EMIT_OK) return st;
+ 
+@@ -9104,6 +9119,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+ 
+                         const auto blit0 = CP_BLIT_0(.op = BLIT_OP_SCALE);
+                         const uint32_t blit_w = static_cast<uint32_t>(blit0.value);
++                        if (writer.is_a8xx()) {
++                            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                            if (st != NM_EMIT_OK) return st;
++                        }
+                         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                         if (st != NM_EMIT_OK) return st;
+ 
+@@ -9413,6 +9433,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+ 
+                 const auto blit0 = CP_BLIT_0(.op = BLIT_OP_SCALE);
+                 const uint32_t blit_w = static_cast<uint32_t>(blit0.value);
++                if (writer.is_a8xx()) {
++                    // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                    st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                    if (st != NM_EMIT_OK) return st;
++                }
+                 st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                 if (st != NM_EMIT_OK) return st;
+                 break;
+@@ -9880,6 +9905,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 if (st != NM_EMIT_OK) return st;
+ 
+                 const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++                if (writer.is_a8xx()) {
++                    // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                    st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                    if (st != NM_EMIT_OK) return st;
++                }
+                 st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                 if (st != NM_EMIT_OK) return st;
+                 break;
+@@ -10189,6 +10219,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+ 
+                 const auto blit0 = CP_BLIT_0(.op = BLIT_OP_SCALE);
+                 const uint32_t blit_w = static_cast<uint32_t>(blit0.value);
++                if (writer.is_a8xx()) {
++                    // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                    st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                    if (st != NM_EMIT_OK) return st;
++                }
+                 st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                 if (st != NM_EMIT_OK) return st;
+                 break;
+@@ -10413,6 +10448,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         if (st != NM_EMIT_OK) return st;
+ 
+                         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++                        if (writer.is_a8xx()) {
++                            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++                            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++                            if (st != NM_EMIT_OK) return st;
++                        }
+                         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+                         if (st != NM_EMIT_OK) return st;
+ 
+@@ -11405,3 +11445,16 @@ uint32_t nm_pm4_a740_linear_fb_adapt_take(NmPm4LinearFbProbeEntry *out_probes, u
+     return valid_n;
+ }
+ } // extern "C"
++
++
++// OPD2511 M2.3: lightweight A840 per-submit diagnostic line. Called from the Rust FFI immediately
++// before the real kernel submit ioctl (only for A8XX / Adreno 840, first 20 submits per process).
++extern "C" void nm_a840_commit_log(uint32_t sub, size_t words, uint32_t draws, uint32_t cs,
++                                   uint32_t blits, uint32_t clears, uint32_t tex, uint32_t ssbo) {
++    fprintf(stderr,
++            "[nm-a840] pid=%d sub=%u words=%zu draws=%u cs=%u blits=%u clears=%u tex=%u ssbo=%u\n",
++            static_cast<int>(getpid()), static_cast<unsigned>(sub), words,
++            static_cast<unsigned>(draws), static_cast<unsigned>(cs), static_cast<unsigned>(blits),
++            static_cast<unsigned>(clears), static_cast<unsigned>(tex), static_cast<unsigned>(ssbo));
++    fflush(stderr);
++}
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 090009a5113a247722b04526c38a99efd8498c60..cfa0013038b08e70c1ace49b3d9901aceb2b340a 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -1205,6 +1205,11 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         if (st != NM_EMIT_OK) return st;
+ 
+         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++        if (writer.is_a8xx()) {
++            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++            if (st != NM_EMIT_OK) return st;
++        }
+         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -1295,6 +1300,11 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         if (st != NM_EMIT_OK) return st;
+ 
+         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++        if (writer.is_a8xx()) {
++            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++            if (st != NM_EMIT_OK) return st;
++        }
+         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -1364,6 +1374,11 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         if (st != NM_EMIT_OK) return st;
+ 
+         const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++        if (writer.is_a8xx()) {
++            // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++            st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++            if (st != NM_EMIT_OK) return st;
++        }
+         st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -2291,6 +2306,11 @@ NmEmitStatus emit_sysmem_msaa_resolve(IbWriter &writer,
+     if (st != NM_EMIT_OK) return st;
+ 
+     const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++    if (writer.is_a8xx()) {
++        // OPD2511 M2.3: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++        st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+     if (st != NM_EMIT_OK) return st;
+ 
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index f24d9c3f06c62d4ebdbc637409bff6659a00eade..07a1a5b8b4231a111e9dd75a975fb9ff3a32d0f3 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -2,6 +2,7 @@
+ #include <algorithm>
+ #include <cassert>
+ #include <cstdint>
++#include <cstddef>
+ #include <cstdio>
+ #include <cstring>
+ #include <vector>
+@@ -189,7 +190,8 @@ int main(int argc, char **argv) {
+                         A8XX_TEX_MEMOBJ_2_SAMPLES(MSAA_ONE)));
+     assert((td840[3] & 0xFFu) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_8_8_8_8_UNORM));
+     assert(td840[4] == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR));
+-    assert(td840[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(2048u) |
++    // OPD2511 M2.3: A8XX TEX_LINE_OFFSET is in BITS (Mesa fd6_view.cc:365 pitch*8), not bytes.
++    assert(td840[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(2048u * 8u) |
+                         A8XX_TEX_MEMOBJ_6_MIPLVLS(0u)));
+     assert(td840[9] == A8XX_TEX_MEMOBJ_9_MIN_LOD_CLAMP(1.5f));
+     assert(td840[10] == 0u && td840[15] == 0u);
+@@ -398,7 +400,122 @@ int main(int argc, char **argv) {
+     // A8XX SP_MRT_BLEND_CNTL_REG[0..7] (0xaa04..0xaa0b)
+     for (uint32_t i = 0; i < 8u; ++i) (void)must_reg(0xaa04u + i);
+ 
+-    std::printf("PASS: A840 M2.2 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++    // ---------- OPD2511 M2.3: A8XX A2D/Clear/Blit assertions ----------
++    rv = must_reg(0xb2d7u); assert(rv == 0u);            // TPL1_A2D_FILTER_CNTL (A8XX-only 0xb2d7) reset 0
++    (void)must_reg(0xb2d2u);                             // TPL1_A2D_BLT_CNTL (A7XX- 0xb2d2)
++    // A8XX GRAS_A2D_* relocated to 0x8500..0x8508 (A7XX 0x8400..0x840b must NOT be emitted on A840).
++    rv = must_reg(0x8500u); assert((rv & 0x3u) == 0u);   // GRAS_A2D_BLT_CNTL (A8XX- offset, rotate=0)
++    (void)must_reg(0x8501u); (void)must_reg(0x8502u); (void)must_reg(0x8503u); (void)must_reg(0x8504u);
++    (void)must_reg(0x8505u); (void)must_reg(0x8506u);    // GRAS_A2D_DEST_TL/BR
++    (void)must_reg(0x8507u); (void)must_reg(0x8508u);    // GRAS_A2D_SCISSOR_TL/BR
++    uint32_t dummy = 0;
++    assert(!last_reg_value_m22(seg.words, 0x8400u, &dummy)); // old A7XX GRAS_A2D_BLT_CNTL absent on A840
++    assert(!last_reg_value_m22(seg.words, 0x8405u, &dummy)); // old A7XX GRAS_A2D_DEST_TL absent on A840
++    // RB_A2D_* destination state and SP_A2D_OUTPUT_INFO programmed for the sysmem color CLEAR.
++    (void)must_reg(0x8c00u);                             // RB_A2D_BLT_CNTL
++    (void)must_reg(0x8c17u);                             // RB_A2D_DEST_BUFFER_INFO
++    (void)must_reg(0x8c18u);                             // RB_A2D_DEST_BUFFER_BASE lo
++    (void)must_reg(0x8c1au);                             // RB_A2D_DEST_BUFFER_PITCH
++    (void)must_reg(0xa9bfu);                             // SP_A2D_OUTPUT_INFO (A7XX-/A8XX)
++    // CP_BLIT (type-7 opcode 0x2c) must be present in the A840 sysmem CLEAR IB.
++    {
++        uint32_t cp_blit_count = 0u;
++        for (size_t i = 0; i < seg.words.size();) {
++            const uint32_t h = seg.words[i];
++            const uint32_t type = h >> 28u;
++            if (type == 7u) {
++                if (((h >> 16u) & 0x7Fu) == 0x2Cu) ++cp_blit_count;
++                i += 1u + (h & 0x7FFFu);
++            } else if (type == 4u) {
++                i += 1u + (h & 0x7Fu);
++            } else { ++i; }
++        }
++        assert(cp_blit_count >= 1u);
++    }
++    // A8XX TPL1_A2D_SRC_TEXTURE_BASE (0xb2c2) allows an unaligned byte address (Mesa tu_clear_blit.cc:525-534).
++    // A8XX packer must preserve low address bits; TPL1_A2D_SRC_TEXTURE_PITCH/FILTER_CNTL use A8XX offsets.
++    {
++        const uint64_t uva = 0x0000000102000013ULL;
++        const auto a8b = __TPL1_A2D_SRC_TEXTURE_BASE<A8XX>({.qword = uva});
++        assert(a8b.reg == 0x0000B2C2u);
++        assert((a8b.value & 0xFFFFFFFFULL) == (uva & 0xFFFFFFFFULL));
++        assert((a8b.value >> 32u) == (uva >> 32u));
++        const auto a8p = TPL1_A2D_SRC_TEXTURE_PITCH(A8XX, .pitch = 4096u);
++        assert(a8p.reg == 0x0000B2C4u);
++        const auto a8f = TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u);
++        assert(a8f.reg == 0x0000B2D7u && a8f.value == 0u);
++    }
++
++    // ---------- OPD2511 M2.3: full A2D Buffer->Texture blit path (A8XX unaligned source base) ----------
++    {
++        NmBufferTextureCopyPayload cp{};
++        cp.buf_va = 0x0000000108000010ULL;          // 16B aligned, not 64B aligned (A8XX accepts unaligned IMG_BUFFER base)
++        cp.tex_va = 0x0000000109000000ULL;          // 64B aligned linear texture
++        cp.tex_size_bytes = 1048576u;
++        cp.buf_bytes_per_row = 4096u;
++        cp.tex_bytes_per_row = 4096u;
++        cp.tex_width = 512u; cp.tex_height = 512u;
++        cp.origin_x = 0u; cp.origin_y = 0u;
++        cp.copy_width = 512u; cp.copy_height = 512u;
++        cp.pixel_format = NM_FMT_BGRA8_UNORM;
++        cp.tex_layout = NM_LAYOUT_LINEAR;
++        NmCommandRecord rec{};
++        rec.opcode = NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE;
++        rec.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++        rec.payload_bytes = sizeof(cp);
++        const uint64_t gen = 1ULL;
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.header_bytes = sizeof(NmCommandBatchHeader);
++        hdr.feature_bits = 1u;
++        hdr.backend_kind = NM_BACKEND_LINUX_MSM;
++        hdr.flags = NM_BATCH_FLAG_RELEASE_NO_SAMPLING;
++        hdr.address_space_generation = gen;
++        hdr.batch_id = 77u;
++        hdr.command_count = 1u;
++        hdr.commands_offset = sizeof(NmCommandBatchHeader);
++        hdr.commands_bytes = sizeof(NmCommandRecord);
++        hdr.payload_offset = sizeof(NmCommandBatchHeader) + sizeof(NmCommandRecord);
++        hdr.payload_bytes = sizeof(cp);
++        hdr.total_bytes = hdr.payload_offset + hdr.payload_bytes;
++        std::vector<uint8_t> blob(hdr.total_bytes, 0u);
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + hdr.commands_offset, &rec, sizeof(rec));
++        std::memcpy(blob.data() + hdr.payload_offset, &cp, sizeof(cp));
++        const uint32_t crc = nm_command_batch_compute_checksum(blob.data(), blob.size());
++        std::memcpy(blob.data() + offsetof(NmCommandBatchHeader, checksum), &crc, sizeof(crc));
++        nm::pm4::IbLimits lim2{};
++        lim2.chip_id = NM_ADRENO840_CHIP_ID;
++        lim2.max_dwords_per_ib = 8192; lim2.max_bo_refs_per_ib = 128; lim2.max_relocs_per_ib = 256;
++        lim2.max_segments = 8; lim2.emit_ib1_preamble = true;
++        nm::pm4::SegmentedBatch seg2{};
++        const NmEmitStatus bs = nm::pm4::emit_command_batch(blob.data(), blob.size(), gen, lim2, seg2);
++        if (bs != NM_EMIT_OK) { std::fprintf(stderr, "A840 M2.3 B2T A2D batch failed status=%d\n", (int)bs); return 20; }
++        const uint32_t checked2 = validate_a8xx_words(seg2.words);
++        assert(checked2 > 20u);
++        assert(g_cp_protect_hit_count == 0u);
++        uint32_t bv = 0;
++        assert(last_reg_value_m22(seg2.words, 0xb2c2u, &bv));
++        assert(bv == static_cast<uint32_t>(cp.buf_va)); // A8XX: unaligned byte address preserved
++        assert(last_reg_value_m22(seg2.words, 0xb2c3u, &bv));
++        assert(bv == static_cast<uint32_t>(cp.buf_va >> 32u));
++        assert(last_reg_value_m22(seg2.words, 0xb2c4u, &bv));
++        assert(bv == TPL1_A2D_SRC_TEXTURE_PITCH(A8XX, .pitch = 4096u).value);
++        assert(last_reg_value_m22(seg2.words, 0xb2d7u, &bv) && bv == 0u); // A8XX A2D filter reset
++        assert(last_reg_value_m22(seg2.words, 0xb2d2u, &bv));
++        assert(bv == TPL1_A2D_BLT_CNTL(A8XX, .raw_copy = false, .type = A6XX_TEX_IMG_BUFFER).value);
++        bool found_blit2 = false;
++        for (size_t i = 0; i < seg2.words.size();) {
++            const uint32_t h = seg2.words[i]; const uint32_t ty = h >> 28u;
++            if (ty == 7u) { if (((h >> 16u) & 0x7Fu) == 0x2Cu) found_blit2 = true; i += 1u + (h & 0x7FFFu); }
++            else if (ty == 4u) i += 1u + (h & 0x7Fu); else ++i;
++        }
++        assert(found_blit2);
++    }
++
++    std::printf("PASS: A840 M2.3 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 2fb2984e3072daf62e26641c0fd049d242ad6f5d..7b35f7a6e4b3c0074fbfc83a195f32c4df0b60f3 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -9929,6 +9929,103 @@ pub extern "C" fn nm_v2_batch_commit_with_seeds(
+     })
+ }
+ 
++
++#[cfg(all(not(test), not(feature = "host-mock")))]
++unsafe extern "C" {
++    fn nm_a840_commit_log(
++        sub: u32,
++        words: usize,
++        draws: u32,
++        cs: u32,
++        blits: u32,
++        clears: u32,
++        tex: u32,
++        ssbo: u32,
++    );
++}
++
++#[allow(dead_code)]
++#[cfg(all(not(test), not(feature = "host-mock")))]
++fn nm_a840_rd16(b: &[u8], o: usize) -> Option<u16> {
++    let s = b.get(o..o.checked_add(2)?)?;
++    Some(u16::from_le_bytes([s[0], s[1]]))
++}
++
++#[allow(dead_code)]
++#[cfg(all(not(test), not(feature = "host-mock")))]
++fn nm_a840_rd32(b: &[u8], o: usize) -> Option<u32> {
++    let s = b.get(o..o.checked_add(4)?)?;
++    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
++}
++
++/// OPD2511 M2.3 lightweight A840 submit telemetry. Logs ONE short line to stderr for the first
++/// 20 real kernel submissions of each process, only when chip_id is A8XX (nm_is_adreno8xx).
++/// Counts are command-record level (batch header ABI: command_count@48, commands_offset@64,
++/// payload_offset@96; NmCommandRecord is 64 bytes, opcode u16@0, payload_offset u32@16):
++///   draws  = DRAW_PRIMITIVES / DRAW_INDEXED_PRIMITIVES / DRAW_*_INDIRECT
++///   cs     = DISPATCH_COMPUTE / DISPATCH_COMPUTE_INDIRECT
++///   blits  = BLIT_COPY_BUFFER / BUFFER_TO_TEXTURE / TEXTURE_TO_BUFFER / COPY_TEXTURE / GENERATE_MIPMAPS
++///   clears = BLIT_FILL_BUFFER + BLIT_CLEAR_TEXTURE + BEGIN_PASS attachments with LoadAction=Clear
++///   tex    = SET_GRAPHICS_BINDLESS + SET_COMPUTE_BINDLESS (bindless descriptor-heap binds)
++///   ssbo   = SET_SHADER_UBO (shader buffer/UBO slot binds)
++/// Pure byte parsing, zero heap allocation; safe no-op for non-A8XX and after the 20th submit.
++#[allow(dead_code)]
++#[cfg(all(not(test), not(feature = "host-mock")))]
++fn nm_a840_log_submit_if_needed(chip_id: u32, words: usize, batch: &[u8]) {
++    use std::sync::atomic::AtomicU32;
++    static A840_SUBMIT_SEQ: AtomicU32 = AtomicU32::new(0);
++    if !native_metal_schema::is_adreno8xx_chip(chip_id) {
++        return;
++    }
++    let sub = A840_SUBMIT_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
++    if sub == 0 || sub > 20 {
++        return;
++    }
++    let (mut draws, mut cs, mut blits, mut clears, mut tex, mut ssbo) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
++    if let (Some(cmd_count), Some(cmd_off), Some(payload_off)) = (
++        nm_a840_rd32(batch, 48),
++        nm_a840_rd32(batch, 64),
++        nm_a840_rd32(batch, 96),
++    ) {
++        let cmd_off = cmd_off as usize;
++        let payload_off = payload_off as usize;
++        for i in 0..(cmd_count.min(1_000_000) as usize) {
++            let Some(rec) = i.checked_mul(64).and_then(|x| cmd_off.checked_add(x)) else { break };
++            let Some(opcode) = nm_a840_rd16(batch, rec) else { break };
++            match opcode {
++                40 | 41 | 52 | 53 => draws = draws.saturating_add(1),
++                11 | 12 => cs = cs.saturating_add(1),
++                21 | 22 | 23 | 24 | 26 => blits = blits.saturating_add(1),
++                20 | 25 => clears = clears.saturating_add(1),
++                48 | 13 => tex = tex.saturating_add(1),
++                49 => ssbo = ssbo.saturating_add(1),
++                _ => {}
++            }
++            if opcode == 1 {
++                if let (Some(po), Some(pb)) = (nm_a840_rd32(batch, rec + 16), nm_a840_rd32(batch, rec + 20)) {
++                    let p = payload_off.saturating_add(po as usize);
++                    let end = p.saturating_add(pb as usize);
++                    if end <= batch.len() {
++                        if let (Some(cc), Some(hds)) = (nm_a840_rd32(batch, p), nm_a840_rd32(batch, p + 4)) {
++                            for c in 0..cc.min(8) {
++                                if nm_a840_rd16(batch, p + 32 + c as usize * 56 + 36) == Some(2) {
++                                    clears = clears.saturating_add(1);
++                                }
++                            }
++                            if hds != 0 && nm_a840_rd16(batch, p + 32 + 8 * 56 + 36) == Some(2) {
++                                clears = clears.saturating_add(1);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    unsafe {
++        nm_a840_commit_log(sub, words, draws, cs, blits, clears, tex, ssbo);
++    }
++}
++
+ fn batch_commit_impl(
+     dev: *mut NmV2Device,
+     batch: *mut NmV2CommandBatch,
+@@ -11612,6 +11709,13 @@ fn batch_commit_impl(
+ 
+         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
+         let fence = {
++            // OPD2511 M2.3: log immediately before the real kernel submit (empty-batch elision
++            // above has already returned; both NOP and PM4-segment branches submit from here).
++            nm_a840_log_submit_if_needed(
++                d.chip_id,
++                if seg_res.segment_count == 0 { 2 } else { seg_res.word_count as usize },
++                &frozen.batch_bytes,
++            );
+             let submit_res = if seg_res.segment_count == 0 {
+                 // Empty batch: emit a minimal CP_NOP IB so fence ordering still advances cleanly.
+                 let nop = [0x7010_0001u32, 0u32];
