@@ -1,0 +1,382 @@
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index cc9290e4ee93066bd12b1d406aac7efbafce78ae..dc240c39f5b978175c81de6089aebcffae024284 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -14,6 +14,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <fcntl.h>
+ #include <new>
+ #include <unistd.h>
+ #include <unordered_map>
+@@ -3761,9 +3762,16 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         uint32_t est_dwords = 0u;
+                     };
+                     auto plan_msaa_sysmem_clear_prepass =
+-                        [&limits, sep_stencil_ptr](const NmRenderPassBeginPayload &src_rp,
++                        [&limits, sep_stencil_ptr, nm_chip_a8xx](const NmRenderPassBeginPayload &src_rp,
+                                                    NmMsaaSysmemClearPrepassPlan *out) -> NmEmitStatus {
+                         *out = NmMsaaSysmemClearPrepassPlan{};
++                        // OPD2511 M2.4: this prepass turns a sysmem MSAA clear into an empty GMEM
++                        // Clear+Store pass. A840 is sysmem-only (M1 policy, metal-plan
++                        // gmem_tiling_allowed_for_chip()==false), and the GMEM path still carries
++                        // A7XX-only register packs, so keep A840 MSAA clears on the A2D CP_BLIT path.
++                        if (nm_chip_a8xx && src_rp.render_mode == NM_RENDER_MODE_SYSMEM) {
++                            return NM_EMIT_OK;
++                        }
+                         if ((src_rp.sample_count ? src_rp.sample_count : 1u) <= 1u) {
+                             return NM_EMIT_OK;
+                         }
+@@ -3959,6 +3967,12 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     const bool preferGmem1x = limits.prefer_gmem_1x || envPreferGmemTiled1x;
+                     const PassFacts facts = inspect_pass(ci, hdr.command_count, false);
+                     const uint32_t gmem_end_ci = facts.end;
++                    // OPD2511 M2.4: A840 is sysmem-only. If a caller still asks for GMEM, route the
++                    // pass to the sysmem renderer instead of emitting A7XX-only GMEM state.
++                    if (nm_chip_a8xx && rp.render_mode == NM_RENDER_MODE_GMEM &&
++                        can_fallback_to_sysmem(rp)) {
++                        rp.render_mode = NM_RENDER_MODE_SYSMEM;
++                    }
+                     uint64_t pending_fb_probe_sig = 0ULL;
+                     if (rp.render_mode == NM_RENDER_MODE_GMEM) {
+                         // Phase 3 Layer 2/5/7: A740 GMEM Binning & Resolve multi-tile pass (1..8 MRTs,
+@@ -11447,14 +11461,52 @@ uint32_t nm_pm4_a740_linear_fb_adapt_take(NmPm4LinearFbProbeEntry *out_probes, u
+ } // extern "C"
+ 
+ 
+-// OPD2511 M2.3: lightweight A840 per-submit diagnostic line. Called from the Rust FFI immediately
+-// before the real kernel submit ioctl (only for A8XX / Adreno 840, first 20 submits per process).
++// OPD2511 M2.4: A840 per-submit diagnostic line. launchd redirects MenuBarAgent/WindowServer
++// stderr away from the serial console, so a plain fprintf(stderr) never reaches the rawdump.
++// Every line is therefore written to three sinks: stderr (best effort), the XNU console
++// (/dev/console -> sda11 rawdump) and a persistent file on the data volume.
++// `op_tail` carries the last four Type-7 opcodes of the submitted IB1 so a hang can be
++// attributed at a glance (0x2c CP_BLIT, 0x46 CP_EVENT_WRITE7, 0x26 CP_WAIT_FOR_IDLE, ...).
+ extern "C" void nm_a840_commit_log(uint32_t sub, size_t words, uint32_t draws, uint32_t cs,
+-                                   uint32_t blits, uint32_t clears, uint32_t tex, uint32_t ssbo) {
+-    fprintf(stderr,
+-            "[nm-a840] pid=%d sub=%u words=%zu draws=%u cs=%u blits=%u clears=%u tex=%u ssbo=%u\n",
+-            static_cast<int>(getpid()), static_cast<unsigned>(sub), words,
+-            static_cast<unsigned>(draws), static_cast<unsigned>(cs), static_cast<unsigned>(blits),
+-            static_cast<unsigned>(clears), static_cast<unsigned>(tex), static_cast<unsigned>(ssbo));
++                                   uint32_t blits, uint32_t clears, uint32_t tex, uint32_t ssbo,
++                                   uint32_t op_tail) {
++    char line[256];
++    const int n = snprintf(line, sizeof line,
++                           "[nm-a840] pid=%d sub=%u words=%zu draws=%u cs=%u blits=%u clears=%u "
++                           "tex=%u ssbo=%u t7=%02x,%02x,%02x,%02x\n",
++                           static_cast<int>(getpid()), static_cast<unsigned>(sub), words,
++                           static_cast<unsigned>(draws), static_cast<unsigned>(cs),
++                           static_cast<unsigned>(blits), static_cast<unsigned>(clears),
++                           static_cast<unsigned>(tex), static_cast<unsigned>(ssbo),
++                           static_cast<unsigned>(op_tail & 0xFFu),
++                           static_cast<unsigned>((op_tail >> 8u) & 0xFFu),
++                           static_cast<unsigned>((op_tail >> 16u) & 0xFFu),
++                           static_cast<unsigned>((op_tail >> 24u) & 0xFFu));
++    if (n <= 0) return;
++    const size_t len = static_cast<size_t>(n) < sizeof line ? static_cast<size_t>(n) : sizeof line - 1u;
++    // 1. stderr (may be redirected by launchd; harmless when it works).
++    (void)fwrite(line, 1u, len, stderr);
+     fflush(stderr);
++    // 2. XNU console: /dev/console lands in the sda11 rawdump even for launchd jobs.
++    const int con = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK);
++    if (con >= 0) {
++        ssize_t wr = 0;
++        while (wr < static_cast<ssize_t>(len)) {
++            const ssize_t r = write(con, line + wr, len - static_cast<size_t>(wr));
++            if (r <= 0) break;
++            wr += r;
++        }
++        close(con);
++    }
++    // 3. Persistent copy on the data volume (survives reboot, readable offline).
++    const int fd = open("/private/var/tmp/nm_a840.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
++    if (fd >= 0) {
++        ssize_t wr = 0;
++        while (wr < static_cast<ssize_t>(len)) {
++            const ssize_t r = write(fd, line + wr, len - static_cast<size_t>(wr));
++            if (r <= 0) break;
++            wr += r;
++        }
++        close(fd);
++    }
+ }
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 01cb8b3e1b2f83155910b5357ccca9155c34911e..8918d4ae65663fe3745aad7516dc489f28d44d11 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1731,7 +1731,12 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     const auto hw_samples = map_gmem_samples(rp.sample_count ? rp.sample_count : 1u, msaa_disable);
+ 
+     if (!skip_ccu_setup) {
+-        if (!writer.ccu_cntl_emitted()) {
++        // OPD2511 M2.4: on A8XX (Adreno 840) RB_CCU_CNTL (0x8e07) sits inside the kernel
++        // CP_PROTECT table. Writing it halts the CP with ACCESS_VIOLATION in the middle of
++        // IB1 (test20: CP_PROTECT_STATUS_PIPE ADDR=0x8e07, CP_HALTED=1, CP_IB1_REM_SIZE=0xd5).
++        // Mesa Turnip A8XX never emits RB_CCU_CNTL from CP (tu_cmd_buffer.cc:620-690), so keep
++        // the A7XX path verbatim and skip it for A8XX.
++        if (!writer.is_a8xx() && !writer.ccu_cntl_emitted()) {
+             const auto ccu_cntl = RB_CCU_CNTL(
+                 A7XX,
+                 .concurrent_resolve_mode = CONCURRENT_RESOLVE_MODE_2,
+@@ -1750,15 +1755,23 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         // Mesa Turnip (tu_cmd_buffer.cc:671,1564-1565,3566-3567) emits RB_CCU_CACHE_CNTL on BR only.
+         const uint32_t gmem_ccu_offset =
+             writer.is_a750() ? NM_A750_GMEM_COLOR_CCU_OFFSET : NM_A740_GMEM_COLOR_CCU_OFFSET;
+-        const auto ccu_cache = RB_CCU_CACHE_CNTL(
+-            A7XX,
+-            .depth_offset_hi = 0,
+-            .color_offset_hi = gmem_ccu_offset >> 21u,
+-            .depth_cache_size = CCU_CACHE_SIZE_FULL,
+-            .depth_offset = 0,
+-            .color_cache_size = CCU_CACHE_SIZE_EIGHTH,
+-            .color_offset = gmem_ccu_offset & 0x1FFFFFu,
+-        );
++        // OPD2511 M2.4: A8XX RB_CCU_CACHE_CNTL packs (offset >> 12) into 14-bit fields
++        // (COLOR_OFFSET 0-13, DEPTH_OFFSET 16-29, sizes at 14-15/30-31; a6xx-pack.xml.h:48309).
++        // The A7XX *_offset_hi encoding would land in the A8XX DEPTH_CACHE_SIZE field.
++        const auto ccu_cache = writer.is_a8xx()
++            ? RB_CCU_CACHE_CNTL(A8XX,
++                  .depth_cache_size = CCU_CACHE_SIZE_FULL,
++                  .depth_offset = 0,
++                  .color_cache_size = CCU_CACHE_SIZE_EIGHTH,
++                  .color_offset = gmem_ccu_offset)
++            : RB_CCU_CACHE_CNTL(A7XX,
++                  .depth_offset_hi = 0,
++                  .color_offset_hi = gmem_ccu_offset >> 21u,
++                  .depth_cache_size = CCU_CACHE_SIZE_FULL,
++                  .depth_offset = 0,
++                  .color_cache_size = CCU_CACHE_SIZE_EIGHTH,
++                  .color_offset = gmem_ccu_offset & 0x1FFFFFu,
++              );
+         st = writer.emit_reg32(ccu_cache);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -2368,16 +2381,17 @@ NmEmitStatus emit_gmem_binning_pass_begin(IbWriter &writer,
+     st = writer.emit_reg32(VPC_SO_OVERRIDE(A7XX, .disable = false));
+     if (st != NM_EMIT_OK) return st;
+ 
+-    const auto gras_bin = GRAS_SC_BIN_CNTL(
+-        A7XX,
++    // OPD2511 M2.4: A8XX RB_CNTL/GRAS_SC_BIN_CNTL use a8xx_bin_cntl (a6xx.xml:1800-1812):
++    // BINW low0-9 shr5, RENDER_MODE 11-13, BINH 16-26 shr4. The A7XX layout (RENDER_MODE
++    // 18-20, BINH 8-14) would silently mis-program the bin size on A840.
++    const auto gras_bin = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_BIN_CNTL,
+         .binw = plan.bin_w,
+         .binh = plan.bin_h,
+         .render_mode = BINNING_PASS,
+         .buffers_location = BUFFERS_IN_GMEM,
+         .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_LATE_Z,
+     );
+-    const auto rb_cntl = RB_CNTL(
+-        A7XX,
++    const auto rb_cntl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CNTL,
+         .binw = plan.bin_w,
+         .binh = plan.bin_h,
+         .render_mode = BINNING_PASS,
+@@ -2667,16 +2681,14 @@ NmEmitStatus emit_gmem_tile_begin(IbWriter &writer,
+     // enable LRZ feedback for both EARLY_Z and EARLY_Z_LATE_Z when HW binning (VSC) is active.
+     const auto gmem_lrz_feedback_mask =
+         (vsc != nullptr) ? LRZ_FEEDBACK_EARLY_Z_OR_EARLY_Z_LATE_Z : LRZ_FEEDBACK_EARLY_Z_LATE_Z;
+-    const auto gras_bin = GRAS_SC_BIN_CNTL(
+-        A7XX,
++    const auto gras_bin = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_BIN_CNTL,
+         .binw = plan.bin_w,
+         .binh = plan.bin_h,
+         .render_mode = RENDERING_PASS,
+         .buffers_location = BUFFERS_IN_GMEM,
+         .lrz_feedback_zmode_mask = gmem_lrz_feedback_mask,
+     );
+-    const auto rb_cntl = RB_CNTL(
+-        A7XX,
++    const auto rb_cntl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CNTL,
+         .binw = plan.bin_w,
+         .binh = plan.bin_h,
+         .render_mode = RENDERING_PASS,
+@@ -3606,8 +3618,8 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+ 
+     // 3. Restore canonical SYSMEM bin/window/CCU state so any subsequent Sysmem pass or A2D blit
+     //    never inherits stale GMEM tile offsets or BINW/BINH.
+-    const auto ccu_sys = RB_CCU_CACHE_CNTL(
+-        A7XX,
++    // OPD2511 M2.4: A8XX RB_CCU_CACHE_CNTL uses the shr12 offset layout (a6xx.xml:2676).
++    const auto ccu_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CCU_CACHE_CNTL,
+         .depth_offset_hi = 0,
+         .color_offset_hi = 0,
+         .depth_cache_size = CCU_CACHE_SIZE_FULL,
+@@ -3629,16 +3641,14 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+         .rt7_sysmem = true,
+     );
+     const auto clear_sys = RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_SYSMEM);
+-    const auto gras_bin_sys = GRAS_SC_BIN_CNTL(
+-        A7XX,
++    const auto gras_bin_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_BIN_CNTL,
+         .binw = 0,
+         .binh = 0,
+         .render_mode = RENDERING_PASS,
+         .buffers_location = BUFFERS_IN_SYSMEM,
+         .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_OR_EARLY_Z_LATE_Z,
+     );
+-    const auto rb_cntl_sys = RB_CNTL(
+-        A7XX,
++    const auto rb_cntl_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CNTL,
+         .binw = 0,
+         .binh = 0,
+         .render_mode = RENDERING_PASS,
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index 07a1a5b8b4231a111e9dd75a975fb9ff3a32d0f3..824a5e249535c9b52e66be421cd0443890e0c9cb 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -515,7 +515,65 @@ int main(int argc, char **argv) {
+         assert(found_blit2);
+     }
+ 
+-    std::printf("PASS: A840 M2.3 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++    // ---------- OPD2511 M2.4: A8XX RB/CCU/GMEM guard assertions ----------
++    // RB_CCU_CNTL (0x8e07) is inside IcelandA840Protect[] range [0x8e00,0x8eff]; a CP write to
++    // it halts the CP with ACCESS_VIOLATION mid-IB1 (test20 CP_PROTECT_STATUS_PIPE=0x608e07).
++    // No A840 IB may ever contain a Type-4 write to 0x8e07 (gmem_a740.cpp preamble included).
++    {
++        uint32_t ccu_cntl_writes = 0u;
++        for (size_t i = 0; i < seg.words.size();) {
++            const uint32_t h = seg.words[i];
++            const uint32_t ty = h >> 28u;
++            if (ty == 4u) {
++                const uint32_t reg = (h >> 8u) & 0x3FFFFu;
++                const uint32_t cnt = h & 0x7Fu;
++                if (reg <= 0x8e07u && reg + cnt > 0x8e07u) ++ccu_cntl_writes;
++                i += 1u + cnt;
++            } else if (ty == 7u) {
++                i += 1u + (h & 0x7FFFu);
++            } else { ++i; }
++        }
++        if (ccu_cntl_writes != 0u) {
++            std::fprintf(stderr, "A840 M2.4 IB wrote CP_PROTECT-guarded RB_CCU_CNTL (0x8e07)\n");
++            assert(false);
++        }
++    }
++    // A8XX RB_CCU_CACHE_CNTL (0x88e5) must use the shr12 layout: COLOR_OFFSET 0-13,
++    // COLOR_CACHE_SIZE 14-15, DEPTH_OFFSET 16-29, DEPTH_CACHE_SIZE 30-31.
++    {
++        const auto a8ccu = RB_CCU_CACHE_CNTL(A8XX,
++            .depth_cache_size = CCU_CACHE_SIZE_THREE_QUARTER,
++            .depth_offset = 0xED0000u,
++            .color_cache_size = CCU_CACHE_SIZE_FULL,
++            .color_offset = 0xFF0000u);
++        assert(a8ccu.reg == 0x000088E5u);
++        assert(((a8ccu.value >> 0u) & 0x3FFFu) == (0xFF0000u >> 12u));
++        assert(((a8ccu.value >> 14u) & 0x3u) == static_cast<uint32_t>(CCU_CACHE_SIZE_FULL));
++        assert(((a8ccu.value >> 16u) & 0x3FFFu) == (0xED0000u >> 12u));
++        assert(((a8ccu.value >> 30u) & 0x3u) == static_cast<uint32_t>(CCU_CACHE_SIZE_THREE_QUARTER));
++        // The A7XX encoding would place color_offset_hi at bit 2 and cache sizes at 10/21.
++        const auto a7ccu = RB_CCU_CACHE_CNTL(A7XX,
++            .depth_offset_hi = 0, .color_offset_hi = 0, .depth_cache_size = CCU_CACHE_SIZE_FULL,
++            .depth_offset = 0, .color_cache_size = CCU_CACHE_SIZE_FULL, .color_offset = 0x180000u);
++        assert(a7ccu.reg == 0x000088E5u && a7ccu.value != a8ccu.value);
++    }
++    // A8XX RB_CNTL / GRAS_SC_BIN_CNTL (a8xx_bin_cntl): BINW low0-9, RENDER_MODE 11-13, BINH 16-26.
++    {
++        const auto rb8 = RB_CNTL(A8XX, .binw = 0, .binh = 0, .render_mode = RENDERING_PASS);
++        assert(rb8.reg == 0x00008800u);
++        assert(((rb8.value >> 11u) & 0x7u) == static_cast<uint32_t>(RENDERING_PASS));
++        assert(((rb8.value >> 16u) & 0x7FFu) == 0u);
++        const auto rb8b = RB_CNTL(A8XX, .binw = 0, .binh = 0, .render_mode = BINNING_PASS);
++        assert(((rb8b.value >> 11u) & 0x7u) == static_cast<uint32_t>(BINNING_PASS));
++        // A7XX places RENDER_MODE at bit 18: the same enum value must land on a different bit.
++        const auto rb7 = RB_CNTL(A7XX, .binw = 0, .binh = 0, .render_mode = RENDERING_PASS,
++                                 .buffers_location = BUFFERS_IN_SYSMEM);
++        assert(((rb7.value >> 18u) & 0x7u) == static_cast<uint32_t>(RENDERING_PASS));
++        assert(((rb7.value >> 11u) & 0x7u) != static_cast<uint32_t>(RENDERING_PASS) ||
++               ((rb8.value >> 11u) & 0x7u) == ((rb7.value >> 11u) & 0x7u));
++    }
++
++    std::printf("PASS: A840 M2.4 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 7b35f7a6e4b3c0074fbfc83a195f32c4df0b60f3..3dc398d6bbaa291d29fc0afa008ef125d1436790 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -9941,9 +9941,41 @@ unsafe extern "C" {
+         clears: u32,
+         tex: u32,
+         ssbo: u32,
++        op_tail: u32,
+     );
+ }
+ 
++/// OPD2511 M2.4: last four Type-7 opcodes of the submitted PM4 stream, packed little-endian
++/// (byte0 = oldest of the four, byte3 = newest). A Type-7 header is
++/// `(7 << 28) | (opcode << 16) | payload_dwords`, so walking is a simple forward scan.
++#[allow(dead_code)]
++#[cfg(all(not(test), not(feature = "host-mock")))]
++fn nm_a840_op_tail(words: &[u32]) -> u32 {
++    let mut tail = [0u8; 4];
++    let mut count = 0usize;
++    let mut i = 0usize;
++    while i < words.len() {
++        let h = words[i];
++        let ty = h >> 28;
++        if ty == 7 {
++            tail[0] = tail[1];
++            tail[1] = tail[2];
++            tail[2] = tail[3];
++            tail[3] = ((h >> 16) & 0x7f) as u8;
++            count = count.saturating_add(1);
++            i = i.saturating_add(1).saturating_add((h & 0x3fff) as usize);
++        } else if ty == 4 {
++            i = i.saturating_add(1).saturating_add((h & 0x7f) as usize);
++        } else {
++            i = i.saturating_add(1);
++        }
++    }
++    if count == 0 {
++        return 0;
++    }
++    u32::from_le_bytes(tail)
++}
++
+ #[allow(dead_code)]
+ #[cfg(all(not(test), not(feature = "host-mock")))]
+ fn nm_a840_rd16(b: &[u8], o: usize) -> Option<u16> {
+@@ -9971,7 +10003,7 @@ fn nm_a840_rd32(b: &[u8], o: usize) -> Option<u32> {
+ /// Pure byte parsing, zero heap allocation; safe no-op for non-A8XX and after the 20th submit.
+ #[allow(dead_code)]
+ #[cfg(all(not(test), not(feature = "host-mock")))]
+-fn nm_a840_log_submit_if_needed(chip_id: u32, words: usize, batch: &[u8]) {
++fn nm_a840_log_submit_if_needed(chip_id: u32, words: usize, batch: &[u8], op_tail: u32) {
+     use std::sync::atomic::AtomicU32;
+     static A840_SUBMIT_SEQ: AtomicU32 = AtomicU32::new(0);
+     if !native_metal_schema::is_adreno8xx_chip(chip_id) {
+@@ -10022,7 +10054,7 @@ fn nm_a840_log_submit_if_needed(chip_id: u32, words: usize, batch: &[u8]) {
+         }
+     }
+     unsafe {
+-        nm_a840_commit_log(sub, words, draws, cs, blits, clears, tex, ssbo);
++        nm_a840_commit_log(sub, words, draws, cs, blits, clears, tex, ssbo, op_tail);
+     }
+ }
+ 
+@@ -11711,10 +11743,20 @@ fn batch_commit_impl(
+         let fence = {
+             // OPD2511 M2.3: log immediately before the real kernel submit (empty-batch elision
+             // above has already returned; both NOP and PM4-segment branches submit from here).
++            // OPD2511 M2.4: op_tail needs the emitted PM4 words; they are already validated
++            // for null/zero above, and an empty batch submits a 2-word CP_NOP.
++            let nm_op_tail = if seg_res.segment_count == 0 || seg_res.word_count == 0 {
++                nm_a840_op_tail(&[0x7010_0001u32, 0u32])
++            } else {
++                nm_a840_op_tail(unsafe {
++                    core::slice::from_raw_parts(seg_res.words, seg_res.word_count as usize)
++                })
++            };
+             nm_a840_log_submit_if_needed(
+                 d.chip_id,
+                 if seg_res.segment_count == 0 { 2 } else { seg_res.word_count as usize },
+                 &frozen.batch_bytes,
++                nm_op_tail,
+             );
+             let submit_res = if seg_res.segment_count == 0 {
+                 // Empty batch: emit a minimal CP_NOP IB so fence ordering still advances cleanly.
