@@ -63,6 +63,24 @@ jobs:
           git -C ws/UniXNU-iceland checkout 4600ec2 || true
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
+      - name: Pin NativeMetal baseline and apply Adreno 840 M1 patch
+        run: |
+          PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0001-a840-sysmem-bringup.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
+          if grep -q "GIT binary patch" "$PATCH"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          # Pin the NativeMetal tree to the exact baseline the pure-text patch was generated against.
+          if [ "$(git -C "$NM" rev-parse HEAD)" != "91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b" ]; then
+            git -C "$NM" fetch --depth 1 origin 91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b || git -C "$NM" fetch --depth 100 origin
+            git -C "$NM" checkout --detach 91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b
+          fi
+          echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
+          git -C "$NM" apply --check "$PATCH"
+          git -C "$NM" apply "$PATCH"
+          git -C "$NM" diff --stat
+
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
         run: |
           python3 - << 'PY'

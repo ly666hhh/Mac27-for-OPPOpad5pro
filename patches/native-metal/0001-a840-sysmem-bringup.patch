@@ -1,0 +1,814 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index d8478ea..1c5e95a 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -14,6 +14,7 @@ extern "C" {
+ 
+ #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
+ #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
++#define NM_AIR_CHIP_ADRENO_840      UINT32_C(0x44050a31)
+ #define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: runtime UBO integer-divisor specialization + global_addr_buffer_mask + is_constant_buffer */
+ #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
+ #define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index 161273e..adaa8f8 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -265,7 +265,10 @@ extern "C" {
+ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compiler) {
+     if (!out_compiler) return NM_AIR_ERR_INVALID_ARGUMENT;
+     *out_compiler = nullptr;
+-    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750) {
++    // M1: Adreno 840 (0x44050a31, gen8_2_1) joins the existing A740/A750 allow-list so the
++    // macOS AIR -> NIR -> IR3 path can compile WindowServer/CoreImage shaders on the new chip.
++    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750 &&
++        chip_id != NM_AIR_CHIP_ADRENO_840) {
+         return NM_AIR_ERR_UNSUPPORTED_CHIP;
+     }
+ 
+@@ -276,7 +279,10 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
+ #ifdef NM_AIR_HAS_MESA
+     ctx->dev_id.chip_id = chip_id;
+     const struct fd_dev_info *info = fd_dev_info_raw(&ctx->dev_id);
+-    if (!info || fd_dev_gen(&ctx->dev_id) != 7) {
++    // M1: A840 matches the pinned Mesa 0xffff44050A31 entry (fuse wildcard), CHIP.A8XX => gen 8.
++    // A740/A750 keep the gen-7 requirement unchanged.
++    const unsigned expected_gen = (chip_id == NM_AIR_CHIP_ADRENO_840) ? 8u : 7u;
++    if (!info || info->chip != expected_gen) {
+         std::free(ctx);
+         return NM_AIR_ERR_UNSUPPORTED_CHIP;
+     }
+diff --git a/cpp/compiler-shim/src/compiler_shim.cpp b/cpp/compiler-shim/src/compiler_shim.cpp
+index 48b04df..bdfcd7f 100644
+--- a/cpp/compiler-shim/src/compiler_shim.cpp
++++ b/cpp/compiler-shim/src/compiler_shim.cpp
+@@ -312,7 +312,9 @@ NmCompilerStatus nm_compiler_create(uint32_t chip_id, NmCompilerContext **out_ct
+         return NM_COMPILER_ERR_INVALID_ARGUMENT;
+     }
+     *out_ctx = nullptr;
+-    if (chip_id != NM_ADRENO740_CHIP_ID) {
++    // M1: Adreno 840 (0x44050a31, gen8_2_1) joins the existing A740/A750 allow-list.
++    if (chip_id != NM_ADRENO740_CHIP_ID && chip_id != NM_ADRENO750_CHIP_ID &&
++        chip_id != NM_ADRENO840_CHIP_ID) {
+         return NM_COMPILER_ERR_UNSUPPORTED_CHIP;
+     }
+     auto *ctx = static_cast<NmCompilerContext *>(std::calloc(1, sizeof(NmCompilerContext)));
+@@ -324,7 +326,11 @@ NmCompilerStatus nm_compiler_create(uint32_t chip_id, NmCompilerContext **out_ct
+ #ifdef NM_COMPILER_HAS_MESA
+     ctx->dev_id.chip_id = chip_id;
+     const struct fd_dev_info *info = fd_dev_info_raw(&ctx->dev_id);
+-    if (!info || fd_dev_gen(&ctx->dev_id) != 7) {
++    // Pinned Mesa 85fda3b36405 already carries Adreno 840: table id 0xffff44050A31 matches the
++    // kernel-reported 0x44050a31 via WILDCARD_FUSE_ID, CHIP.A8XX (fd_dev_gen == 8), props
++    // a7xx_base + a7xx_gen3 + a8xx_base + a8xx_gen2 (the pin has no separate gen8_2_1 name).
++    const unsigned expected_gen = (chip_id == NM_ADRENO840_CHIP_ID) ? 8u : 7u;
++    if (!info || info->chip != expected_gen) {
+         std::free(ctx);
+         return NM_COMPILER_ERR_UNSUPPORTED_CHIP;
+     }
+diff --git a/cpp/compiler-shim/tests/compiler_shim_test.cpp b/cpp/compiler-shim/tests/compiler_shim_test.cpp
+index a8f46cf..57169ba 100644
+--- a/cpp/compiler-shim/tests/compiler_shim_test.cpp
++++ b/cpp/compiler-shim/tests/compiler_shim_test.cpp
+@@ -33,6 +33,16 @@ void test_context_and_negative_gates() {
+     assert(ctx != nullptr);
+     assert(std::strstr(nm_compiler_revision(), "85fda3b36405") != nullptr);
+ 
++    // M1: A750 and A840 are admitted alongside A740; unknown chips remain rejected above.
++    NmCompilerContext *a750 = nullptr;
++    assert(nm_compiler_create(NM_ADRENO750_CHIP_ID, &a750) == NM_COMPILER_OK);
++    assert(a750 != nullptr);
++    nm_compiler_destroy(a750);
++    NmCompilerContext *a840 = nullptr;
++    assert(nm_compiler_create(NM_ADRENO840_CHIP_ID, &a840) == NM_COMPILER_OK);
++    assert(a840 != nullptr);
++    nm_compiler_destroy(a840);
++
+     // 1. Contract 7: Missing linked function MUST error explicitly (never stubbed!)
+     const uint32_t valid_spirv_hdr[5] = {NM_SPIRV_MAGIC, 0x00010500u, 0, 1, 0};
+     const char *missing_fn = "unlinked_metal_helper";
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index a2de506..a31211b 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1136,6 +1136,16 @@ static inline NSUInteger nm_v2_effective_sample_count(NSUInteger requested, uint
+     return (nm_v2_single_sample_enabled(chipId) && s > 1) ? 1 : s;
+ }
+ 
++// M1 Adreno 840 (gen8_2_1) bring-up policy: keep the conservative non-A750 defaults
++// (single-sample lowering, Normal client priority, scheduled-present OFF, synchronous
++// present) and disable every UBWC 4.0 allocation/import/promotion path. A740/A750 unchanged.
++static inline BOOL nm_v2_is_a840_chip(uint32_t chipId) {
++    return chipId == NM_ADRENO840_CHIP_ID;
++}
++static inline BOOL nm_v2_ubwc_allowed_for_chip(uint32_t chipId) {
++    return !nm_v2_is_a840_chip(chipId);
++}
++
+ // Default GPU priority pair (MTLGPUPriority numbering):
+ //   0 = High (Ring 0), 1 = Normal (A740: Ring 0 under gpu-preempt=1, Ring 1 under gpu-preempt=2),
+ //   2 = Low (A750 client default: Ring 1), 3 = Disabled (background only, always Ring 1).
+@@ -16571,6 +16581,8 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+                                                         BOOL is3D,
+                                                         NSUInteger slices,
+                                                         uint32_t chipId) {
++    // M1: Adreno 840 heap color surfaces stay strictly LINEAR (no UBWC, no TILE6_3).
++    if (nm_v2_is_a840_chip(chipId)) return NM_LAYOUT_LINEAR;
+     static const BOOL sDisableHeapTiled = []() {
+         const char *e = getenv("NATIVE_METAL_DISABLE_HEAP_TILED");
+         return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
+@@ -16736,7 +16748,8 @@ static inline uint16_t nm_v2_heap_depth_layout_for_desc(MTLTextureDescriptor *de
+         (slices > 1 && slices <= 2048 && nm_v2_depth_array_ubwc_enabled() &&
+          desc.textureType == MTLTextureType2DArray &&
+          (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT));
+-    if (!sDisableHeapDepthUbwc && !is3D && mips == 1 && (slices == 1 || allowMultiSliceDepthUbwc) &&
++    if (nm_v2_ubwc_allowed_for_chip(chipId) && !sDisableHeapDepthUbwc && !is3D && mips == 1 &&
++        (slices == 1 || allowMultiSliceDepthUbwc) &&
+         sampleCount == 1 &&
+         desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+         nm_v2_is_depth_ubwc_format(fmt) && (isPrivOrMem || isSharedAllowed)) {
+@@ -26700,6 +26713,10 @@ static void nm_v2_try_promote_ws_ubwc_texture(NMV2Texture *tex, uint64_t cbKey,
+         tex->_wsUbwcCandidate = NO;
+         return;
+     }
++    if (!nm_v2_ubwc_allowed_for_chip(nm_v2_state_chip_id(st))) {
++        tex->_wsUbwcCandidate = NO;
++        return;
++    }
+     static NMV2Lock sWsUbwcPromoteLock;
+     static std::atomic<uint32_t> sWsUbwcLogCount{0u};
+     NMV2_LOCK_RAW(sWsUbwcPromoteLock) {
+@@ -37105,7 +37122,9 @@ static inline Class nm_v2_device_superclass(void) {
+ 
+ - (NSString *)name {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
++    const uint32_t chipId = st ? st->_devInfo.chip_id : 0u;
++    if (nm_v2_is_a840_chip(chipId)) return @"Qualcomm Adreno 840 (NativeMetal V2)";
++    return (chipId == NM_ADRENO750_CHIP_ID)
+         ? @"Qualcomm Adreno 750 (NativeMetal V2)"
+         : @"Qualcomm Adreno 740 (NativeMetal V2)";
+ }
+@@ -37153,7 +37172,9 @@ static inline Class nm_v2_device_superclass(void) {
+ - (uint64_t)featureProfile { return 10002; }
+ - (NSString *)productName {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
++    const uint32_t chipId = st ? st->_devInfo.chip_id : 0u;
++    if (nm_v2_is_a840_chip(chipId)) return @"Qualcomm Adreno 840";
++    return (chipId == NM_ADRENO750_CHIP_ID)
+         ? @"Qualcomm Adreno 750"
+         : @"Qualcomm Adreno 740";
+ }
+@@ -37180,7 +37201,9 @@ static inline Class nm_v2_device_superclass(void) {
+ - (void)setQosLevel:(NSUInteger)level { (void)level; }
+ - (NSString *)familyName {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) ? @"Adreno750" : @"Adreno740";
++    const uint32_t chipId = st ? st->_devInfo.chip_id : 0u;
++    if (nm_v2_is_a840_chip(chipId)) return @"Adreno840";
++    return (chipId == NM_ADRENO750_CHIP_ID) ? @"Adreno750" : @"Adreno740";
+ }
+ - (BOOL)supportsFeatureSet:(NSUInteger)featureSet {
+     if (featureSet >= 10000 && featureSet <= 10005) {
+@@ -38191,6 +38214,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+     }
+     const uint32_t chipId = nm_v2_state_chip_id(st);
+     const BOOL isA750 = (chipId == NM_ADRENO750_CHIP_ID);
++    const BOOL allowUbwc = nm_v2_ubwc_allowed_for_chip(chipId); // M1: false on Adreno 840
+     const NSUInteger sampleCount = nm_v2_effective_sample_count(reqSampleCount, chipId);
+ 
+     // Phase 3 Layer 3: Automatically enable Adreno 740 UBWC 4.0 lossless bandwidth compression
+@@ -38280,7 +38304,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+     const BOOL is2dOrMsaa =
+         (desc.textureType == MTLTextureType2D || desc.textureType == MTLTextureType2DMultisample);
+     const BOOL isDepthArrayUbwc =
+-        (isDepthStencil && desc.textureType == MTLTextureType2DArray && sampleCount == 1 &&
++        (allowUbwc && isDepthStencil && desc.textureType == MTLTextureType2DArray && sampleCount == 1 &&
+          layers > 1 && layers <= 2048 && nm_v2_depth_array_ubwc_enabled() &&
+          (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT));
+ 
+@@ -38340,7 +38364,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+     // noise volumes) use Adreno 750 UBWC 4.0 (Mesa fd6_layout.c:140-144) instead of uncompressed
+     // TILE6_3, cutting TPL1 DRAM read bandwidth in raymarching compute passes!
+     const BOOL is3dUbwc =
+-        (!sDisable3dUbwc && is3D && !isDepthStencil && sampleCount == 1 && mips == 1 &&
++        (allowUbwc && !sDisable3dUbwc && is3D && !isDepthStencil && sampleCount == 1 && mips == 1 &&
+          layers > 1 && layers <= 2048 &&
+          desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+          nm_v2_is_bc_format(fmt) == 0u &&
+@@ -38349,7 +38373,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+                          MTLTextureUsagePixelFormatView)) == 0));
+     NmA740Ubwc4Layout ubwc{};
+     const BOOL ubwcEligible =
+-        !sDisableUbwc &&
++        allowUbwc && !sDisableUbwc &&
+         (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
+         mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
+         desc.width >= NM_A740_UBWC_MIN_WIDTH &&
+@@ -38593,7 +38617,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+             nm_v2_small_cs_tile63_enabled(chipId) &&
+             desc.width <= 512 && desc.height <= 512;
+         NmA740Ubwc4MipLayout ubwcMip{};
+-        if (nm_v2_multimip_ubwc_enabled() && !sDisableUbwc &&
++        if (allowUbwc && nm_v2_multimip_ubwc_enabled() && !sDisableUbwc &&
+             isRtOrStorage && !isSmallCsOnlyMip && (isPrivOrMem || isSharedRtUbwc) &&
+             nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+             desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+@@ -39311,6 +39335,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+     // ========================================================================
+     if (!p0NeedsShadow && !p1NeedsShadow) {
+         const BOOL wantRo = nm_v2_is_strict_ro_texture_usage(desc.usage);
++        // M1: Adreno 840 never allocates, imports, or promotes UBWC 4.0 scanout surfaces.
++        const BOOL allowUbwcScanout = nm_v2_ubwc_allowed_for_chip(nm_v2_state_chip_id(st));
+         // v347/v348: Direct UBWC 4.0 scanout on SM8650 DPU 10.0 for 3000x2120 and 3000x2030 BGRA8
+         // CAMetalLayer IOSurfaces (stride=12032).
+         // - If the caller's IOSurface already fits UBWC4 in-place (e.g. '&BGA' 26,312,704 B), use
+@@ -39322,7 +39348,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         //   process WindowServer/screencapture consumers bind the identical UBWC4 companion!
+         const BOOL nativeSize=desc.width==3000u && (desc.height==2120u || desc.height==2030u) && bpr==12032u;
+         const BOOL geomUbwcScanoutEligible =
+-            (planeCount <= 1u && plane == 0u && !bindBiPlanarYCbCr &&
++            (allowUbwcScanout && planeCount <= 1u && plane == 0u && !bindBiPlanarYCbCr &&
+              (fmt == NM_FMT_BGRA8_UNORM || fmt == NM_FMT_BGRA8_UNORM_SRGB) &&
+              bpr <= UINT16_MAX && !(bpr&63u) && headSlack == 0ULL && planeOffsetFromPage == 0ULL &&
+              desc.width==IOSurfaceGetWidth(iosurface) && desc.height==IOSurfaceGetHeight(iosurface));
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index c0a2466..267cb2d 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -3379,6 +3379,30 @@ static void test_chip_aware_single_sample_and_air_flags(id<MTLDevice> dev) {
+     assert(nm_v2_host_test_air_compile_flags(dev, YES, 1u) == (kBaseFlags | NM_AIR_FLAG_FS_DESC_SET_1));
+     unsetenv("NATIVE_METAL_TIER2_ARGBUF");
+ 
++    // 2b. Adreno 840 M1: conservative non-A750 defaults (SINGLE_SAMPLE=YES, no MSAA raster flags)
++    //     and NO UBWC allocation for owned device textures or MTLHeap textures.
++    (void)nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_840);
++    assert(nm_v2_host_test_air_compile_flags(dev, NO, 1u) == kA740VsDefault);
++    assert(nm_v2_host_test_air_compile_flags(dev, YES, 1u) == kA740FsDefault);
++    assert(nm_v2_host_test_air_compile_flags(dev, YES, 4u) == kA740FsDefault);
++    MTLTextureDescriptor *a840BigDesc = [ssDesc copy];
++    a840BigDesc.width = 512;
++    a840BigDesc.height = 512;
++    id<MTLTexture> a840DevBig = [dev newTextureWithDescriptor:a840BigDesc];
++    id<MTLTexture> a840HeapBig = [heap newTextureWithDescriptor:a840BigDesc];
++    assert(a840DevBig != nil && a840HeapBig != nil);
++    assert(nm_v2_host_test_texture_layout(a840DevBig) == NM_LAYOUT_LINEAR);
++    assert(nm_v2_host_test_texture_layout(a840HeapBig) == NM_LAYOUT_LINEAR);
++    MTLTextureDescriptor *a840DepthDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
++                                                                                              width:512
++                                                                                             height:512
++                                                                                          mipmapped:NO];
++    a840DepthDesc.storageMode = MTLStorageModePrivate;
++    a840DepthDesc.usage = MTLTextureUsageRenderTarget;
++    id<MTLTexture> a840Depth = [dev newTextureWithDescriptor:a840DepthDesc];
++    assert(a840Depth != nil);
++    assert(nm_v2_host_test_texture_layout(a840Depth) != NM_LAYOUT_UBWC_4);
++
+     // 3. Unknown/zero chip_id falls back to Adreno 740 default (SINGLE_SAMPLE=YES, TIER2_ARGBUF=YES).
+     (void)nm_v2_host_test_set_chip_id(dev, 0u);
+     assert(nm_v2_host_test_air_compile_flags(dev, NO, 1u) == kA740VsDefault);
+@@ -5219,6 +5243,9 @@ static void test_a740_scheduled_present_and_ios_feature_sets(id<MTLDevice> dev)
+     assert(nm_v2_host_test_scheduled_present_enabled(dev) == NO);
+     (void)nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_750);
+     assert(nm_v2_host_test_scheduled_present_enabled(dev) == YES);
++    // M1: Adreno 840 keeps the conservative non-A750 default: scheduled-present OFF.
++    (void)nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_840);
++    assert(nm_v2_host_test_scheduled_present_enabled(dev) == NO);
+ 
+     setenv("NATIVE_METAL_SCHEDULED_PRESENT", "0", 1);
+     assert(nm_v2_host_test_scheduled_present_enabled(dev) == NO);
+diff --git a/rust/backend-xnu-adreno/src/lib.rs b/rust/backend-xnu-adreno/src/lib.rs
+index b571195..44bb785 100644
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -5281,6 +5281,52 @@ mod tests {
+     use crate::transport::MockXnuTransport;
+     use native_metal_schema::{ImageLayout, PixelFormat, ResourceKind, ADRENO740_CHIP_ID};
+ 
++    #[test]
++    fn a840_m1_backend_admits_reported_chip_and_honors_va_coherency() {
++        let mut tr = MockXnuTransport::default();
++        tr.chip_id_override = Some(native_metal_schema::ADRENO840_CHIP_ID);
++        tr.va_size_override = Some(0x0000_0040_0000_0000);
++        let mut backend = XnuAdrenoBackend::new(tr, 1).expect("A840 must be admitted by backend");
++        assert_eq!(backend.device_info().chip_id, native_metal_schema::ADRENO840_CHIP_ID);
++        // VA window must come from the kernel-reported device info, not an A740 constant.
++        assert_eq!(backend.device_info().va_size, 0x0000_0040_0000_0000);
++        assert!(backend.owned_is_coherent(), "A840 keeps kernel-advertised owned-coherence");
++
++        let req = ResourceAllocRequest {
++            kind: ResourceKind::Buffer as u16,
++            size_bytes: 4096,
++            align_bytes: 4096,
++            layout: ImageLayout::Linear as u16,
++            pixel_format: PixelFormat::None as u16,
++            width: 4096,
++            height: 1,
++            stride_bytes: 4096,
++            visibility: NmVisibilityContract {
++                coherency_mode: CoherencyMode::OwnedCoherent as u32,
++                cpu_access_mask: 3,
++                gpu_access_mask: 3,
++                capability_flags: 0,
++            },
++            external_handle: None,
++        };
++        let owned = backend.allocate_or_import(&req).expect("A840 4KiB linear BO");
++        assert_eq!(owned.visibility.coherency_mode, CoherencyMode::OwnedCoherent as u32);
++        let info = backend.device_info();
++        assert!(owned.gpu_addr.va >= info.va_start);
++        assert!(owned.gpu_addr.va + owned.gpu_addr.size_bytes <= info.va_start + info.va_size);
++        backend.write_bo(owned.token, 0, b"A840_M1").unwrap();
++        backend.make_gpu_visible(owned.token).unwrap();
++        backend.make_cpu_visible(owned.token).unwrap();
++        assert_eq!(backend.cpu_clean_count, 0, "owned-coherent A840 must not do CPU clean");
++        assert_eq!(backend.cpu_invalidate_count, 0, "owned-coherent A840 must not do CPU invalidate");
++        assert_eq!(&backend.read_bo(owned.token, 0, 7).unwrap(), b"A840_M1");
++
++        // An unknown neighbouring chip id must still be rejected at open time.
++        let mut bad = MockXnuTransport::default();
++        bad.chip_id_override = Some(0x4405_0A32);
++        assert!(XnuAdrenoBackend::new(bad, 1).is_err());
++    }
++
+     #[test]
+     fn dpu_anchor_never_maps_and_releases_failed_queries() {
+         let mut b = XnuAdrenoBackend::new(MockXnuTransport::default(), 1).unwrap();
+diff --git a/rust/backend-xnu-adreno/src/transport.rs b/rust/backend-xnu-adreno/src/transport.rs
+index db44f5e..2b1a436 100644
+--- a/rust/backend-xnu-adreno/src/transport.rs
++++ b/rust/backend-xnu-adreno/src/transport.rs
+@@ -670,6 +670,8 @@ unsafe impl Send for MockKernelBo {}
+ pub struct MockXnuTransport {
+     pub params_flags: u32,
+     pub va_size_override: Option<u64>,
++    /// Host-test knob: report a different chip_id from GET_DEVICE_INFO (None -> A740 default).
++    pub chip_id_override: Option<u32>,
+     pub fail_method: Option<u32>,
+     pub fail_map_cpu_view: bool,
+     /// When true, mirrors UniXNU `NativeAdrenoVm::preflight` (`aliasClass` check): rejects
+@@ -731,6 +733,7 @@ impl Default for MockXnuTransport {
+         Self {
+             params_flags: params_flags::HOST_IMPORT | params_flags::OWNED_COHERENT,
+             va_size_override: None,
++            chip_id_override: None,
+             fail_method: None,
+             fail_map_cpu_view: false,
+             enforce_import_alias_class: false,
+@@ -830,7 +833,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
+             }
+             method::GET_DEVICE_INFO => {
+                 let info = NativeAdrenoAbiDeviceInfo {
+-                    chip_id: ADRENO740_CHIP_ID,
++                    chip_id: self.chip_id_override.unwrap_or(ADRENO740_CHIP_ID),
+                     gmem_bytes: ADRENO740_GMEM_BYTES,
+                     gmem_base: ADRENO740_GMEM_BASE,
+                     uche_trap_base: ADRENO740_UCHE_TRAP_BASE,
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index 062a194..55f0bea 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -4316,8 +4316,12 @@ impl CommandPlan {
+                 }
+             }
+         }
+-        let allow_gmem_batch = (self.batch_flags & batch_flags::ALLOW_GMEM_BINNING) != 0;
+-        let allow_ubwc_batch = (self.batch_flags & batch_flags::ALLOW_UBWC) != 0;
++        // M1: Adreno 840 is forced onto the Sysmem renderer and non-UBWC layouts regardless of
++        // the caller-requested batch flags; A740/A750 behavior is unchanged.
++        let allow_gmem_batch = crate::layout::gmem_tiling_allowed_for_chip(self.chip_id)
++            && (self.batch_flags & batch_flags::ALLOW_GMEM_BINNING) != 0;
++        let allow_ubwc_batch = crate::layout::ubwc_allowed_for_chip(self.chip_id)
++            && (self.batch_flags & batch_flags::ALLOW_UBWC) != 0;
+ 
+         // Phase 5A: Legal Intra-CB GMEM Pass Fusion!
+         // Fuse immediately consecutive GMEM render passes targeting the identical attachment set,
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index 5889cc0..14e2a89 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -3,9 +3,10 @@
+ //! GOP 3048x2032@120Hz scanout contract, and complete 10-dimension PipelineCacheKey (Phase 4 ready).
+ 
+ use native_metal_schema::{
+-    is_supported_adreno_chip, visibility_flags, ImageLayout, NmResourceDescriptor, PixelFormat,
+-    ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8, ADRENO740_LINEAR_ALIGN_RGBA16F,
+-    ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,
++    is_adreno8xx_chip, is_supported_adreno_chip, visibility_flags, ImageLayout,
++    NmResourceDescriptor, PixelFormat, ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8,
++    ADRENO740_LINEAR_ALIGN_RGBA16F, ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT,
++    GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,
+ };
+ 
+ /// Adreno 740 (`0x43050a01`, FD740) / Adreno 750 (`0x43051401`, FD750) GMEM hardware constants
+@@ -21,6 +22,20 @@ pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {
+         ADRENO740_GMEM_USABLE_BYTES
+     }
+ }
++
++/// M1 Adreno 840 bring-up policy: GMEM tiling is disabled so every render pass is planned
++/// through the existing Sysmem renderer (`sysmem_3d.cpp`). A740/A750 keep their GMEM paths.
++#[inline]
++pub const fn gmem_tiling_allowed_for_chip(chip_id: u32) -> bool {
++    !is_adreno8xx_chip(chip_id)
++}
++
++/// M1 Adreno 840 bring-up policy: UBWC 4.0 is disabled for the gen8 bring-up chip (the
++/// planner validates only non-UBWC layouts). A740/A750 keep UBWC enabled.
++#[inline]
++pub const fn ubwc_allowed_for_chip(chip_id: u32) -> bool {
++    !is_adreno8xx_chip(chip_id)
++}
+ pub const ADRENO740_TILE_ALIGN_W: u32 = 96;
+ pub const ADRENO740_TILE_ALIGN_H: u32 = 32;
+ pub const ADRENO740_TILE_MAX_W: u32 = 2016;
+@@ -1164,6 +1179,14 @@ pub fn decide_render_mode_for_pass_mrt_checked_for_chip(
+     allow_gmem_flag: bool,
+     has_self_feedback: bool,
+ ) -> RenderModeDecision {
++    // M1: Adreno 840 always uses the Sysmem renderer, even if a caller still passes
++    // `allow_gmem_flag == true` (defence in depth on top of the batch-flag masking in
++    // `batch_builder.rs`).
++    if !gmem_tiling_allowed_for_chip(chip_id) {
++        return RenderModeDecision::Sysmem {
++            reason: "a840_m1_sysmem_only",
++        };
++    }
+     if !allow_gmem_flag {
+         return RenderModeDecision::Sysmem {
+             reason: "gmem_disabled_by_batch_flag",
+diff --git a/rust/metal-plan/src/lib.rs b/rust/metal-plan/src/lib.rs
+index 97eb5a4..3795d69 100644
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -6310,4 +6310,83 @@ mod tests {
+         // After VERTEX synced sub[7], subsequent FRAGMENT read has no remaining RAW.
+         assert!(ht.record_access(&reg, subs[7], stage_mask::FRAGMENT, ACCESS_READ).is_none());
+     }
++    #[test]
++    fn a840_m1_sysmem_only_planner_and_pipeline_key_contract() {
++        use native_metal_schema::{ADRENO840_CHIP_ID, ADRENO750_CHIP_ID};
++        // Chip-scoped M1 policy: only A840 is forced off GMEM/UBWC; A740/A750 stay as before.
++        assert!(!gmem_tiling_allowed_for_chip(ADRENO840_CHIP_ID));
++        assert!(!ubwc_allowed_for_chip(ADRENO840_CHIP_ID));
++        assert!(gmem_tiling_allowed_for_chip(ADRENO740_CHIP_ID));
++        assert!(gmem_tiling_allowed_for_chip(ADRENO750_CHIP_ID));
++        assert!(ubwc_allowed_for_chip(ADRENO740_CHIP_ID));
++        assert!(ubwc_allowed_for_chip(ADRENO750_CHIP_ID));
++
++        // GMEM fast-resolve eligible 1024x768 BGRA8 (64B-aligned stride, 16x4 padded, backend-approved).
++        let mut desc = make_buffer_desc(
++            0xA840_0001,
++            ADRENO740_VA_START + 0x40_0000,
++            4096u64 * 768,
++            1,
++            CoherencyMode::OwnedCoherent,
++        );
++        desc.pixel_format = PixelFormat::Bgra8Unorm as u16;
++        desc.width = 1024;
++        desc.height = 768;
++        desc.stride_bytes = 4096;
++        desc.visibility.capability_flags = visibility_flags::GMEM_APPROVED_BY_BACKEND
++            | visibility_flags::UBWC_APPROVED_BY_BACKEND;
++        let checks = [GmemAttachmentCheck {
++            desc: &desc,
++            needs_load: true,
++            needs_store: true,
++            is_color: true,
++            skip_stencil_plane: false,
++            stencil_plane_only: false,
++            explicit_ubwc: None,
++        }];
++
++        // A740 keeps the validated GMEM decision.
++        assert!(matches!(
++            decide_render_mode_for_pass_mrt_checked_for_chip(
++                ADRENO740_CHIP_ID, &checks, &[], 1024, 768, 1, true, false
++            ),
++            RenderModeDecision::Gmem { .. }
++        ));
++        // A840 is downgraded to Sysmem even when the caller still passes allow_gmem_flag=true.
++        let a840 = decide_render_mode_for_pass_mrt_checked_for_chip(
++            ADRENO840_CHIP_ID, &checks, &[], 1024, 768, 1, true, false,
++        );
++        assert!(
++            matches!(a840, RenderModeDecision::Sysmem { reason } if reason == "a840_m1_sysmem_only"),
++            "unexpected A840 render-mode decision: {a840:?}"
++        );
++        assert!(matches!(
++            decide_render_mode_for_pass_mrt_checked_for_chip(
++                ADRENO840_CHIP_ID, &checks, &[], 1024, 768, 1, false, false
++            ),
++            RenderModeDecision::Sysmem { .. }
++        ));
++
++        // PipelineCacheKeyInput::compute_digest admits A840 and keys it distinctly from A740.
++        let mut key = PipelineCacheKeyInput {
++            chip_id: ADRENO840_CHIP_ID,
++            compiler_rev: "mesa-85fda3b36405".into(),
++            shader_abi: 1,
++            shader_content_hash: [1u8; 32],
++            function_constants_hash: [2u8; 32],
++            attachment_formats: vec![PixelFormat::Bgra8Unorm as u16],
++            sample_count: 1,
++            linked_function_hashes: vec![],
++            missing_linked_functions: vec![],
++            resource_layout_hash: [3u8; 32],
++            specialization_hash: [4u8; 32],
++            driver_feature_bits: 0x1,
++        };
++        let d840 = key.compute_digest().expect("A840 must be admitted by PipelineCacheKeyInput");
++        key.chip_id = ADRENO740_CHIP_ID;
++        let d740 = key.compute_digest().unwrap();
++        assert_ne!(d840, d740, "chip_id must remain part of the pipeline cache digest");
++        key.chip_id = 0x4405_0A32;
++        assert_eq!(key.compute_digest(), Err(PipelineKeyError::WrongChipId(0x4405_0A32)));
++    }
+ }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index cc892d4..ae914b1 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -609,19 +609,32 @@ const MAX_POOLED_WIRE_BUFS: usize = 4;
+ const MAX_POOLED_WIRE_BUF_CAP: usize = 8 * 1024 * 1024;
+ /// High-water bound for non-blocking `pending_destroys` queue before a synchronous drain.
+ const PENDING_DESTROYS_HIGH_WATER: usize = 256;
+-const XNU_BATCH_FLAGS: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING
++const XNU_BATCH_FLAGS_FULL: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING
+     | native_metal_schema::batch_flags::ALLOW_GMEM_BINNING
+     | native_metal_schema::batch_flags::ALLOW_UBWC;
++const XNU_BATCH_FLAGS_SYSMEM_ONLY: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING;
++
++/// M1: Adreno 840 is planned Sysmem-only (no GMEM binning, no UBWC) until the A8XX PM4 /
++/// descriptor paths are validated. A740/A750 keep the historical full XNU batch flags.
++#[inline]
++fn xnu_batch_flags_for_chip(chip_id: u32) -> u32 {
++    if native_metal_schema::is_adreno8xx_chip(chip_id) {
++        XNU_BATCH_FLAGS_SYSMEM_ONLY
++    } else {
++        XNU_BATCH_FLAGS_FULL
++    }
++}
+ 
+ impl BatchPools {
+     /// A plan for a new command buffer: a pooled one when available, else a fresh one.
+     fn checkout_plan(&mut self, batch_id: u64, chip_id: u32) -> CommandPlan {
++        let batch_flags = xnu_batch_flags_for_chip(chip_id);
+         let mut plan = match self.plan_pool.pop() {
+             Some(mut p) => {
+-                p.reset_for_reuse(batch_id, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS);
++                p.reset_for_reuse(batch_id, BackendKind::XnuAdreno, 0, batch_flags);
+                 p
+             }
+-            None => CommandPlan::new(batch_id, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS),
++            None => CommandPlan::new(batch_id, BackendKind::XnuAdreno, 0, batch_flags),
+         };
+         // #250.1 + Stage B Run #7: Match exact downstream NmPm4EmitConfig IB limits so planner
+         // GMEM fusion and high-draw WindowServer passes (41+ draws) never hit 256-BO / 1024-reloc caps.
+@@ -648,7 +661,8 @@ impl BatchPools {
+     /// Returns a frozen (or abandoned) plan to the pool.
+     fn checkin_plan(&mut self, mut plan: CommandPlan) {
+         if self.plan_pool.len() < MAX_POOLED_PLANS {
+-            plan.reset_for_reuse(0, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS);
++            // Flags are re-derived from the chip id on checkout; reset with the full set here.
++            plan.reset_for_reuse(0, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS_FULL);
+             self.plan_pool.push(plan);
+         }
+     }
+@@ -699,7 +713,12 @@ impl DeviceInner {
+         if let Ok(mut p) = self.pools.lock() {
+             p.checkout_plan(batch_id, chip_id)
+         } else {
+-            let mut plan = CommandPlan::new(batch_id, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS);
++            let mut plan = CommandPlan::new(
++                batch_id,
++                BackendKind::XnuAdreno,
++                0,
++                xnu_batch_flags_for_chip(chip_id),
++            );
+             plan.set_ib_limits(
+                 DESKTOP_MAX_DWORDS_PER_IB,
+                 DESKTOP_MAX_BO_REFS_PER_IB,
+@@ -1180,7 +1199,12 @@ impl NmV2Device {
+                 p
+             }
+             None => {
+-                let mut p = CommandPlan::new(batch_id, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS);
++                let mut p = CommandPlan::new(
++                    batch_id,
++                    BackendKind::XnuAdreno,
++                    0,
++                    xnu_batch_flags_for_chip(self.chip_id),
++                );
+                 p.set_ib_limits(
+                     DESKTOP_MAX_DWORDS_PER_IB,
+                     DESKTOP_MAX_BO_REFS_PER_IB,
+@@ -1203,7 +1227,12 @@ impl NmV2Device {
+ 
+     fn checkin_plan(&self, mut plan: CommandPlan) {
+         // Reset (and if full, drop/free) strictly outside `self.pools.lock()`.
+-        plan.reset_for_reuse(0, BackendKind::XnuAdreno, 0, XNU_BATCH_FLAGS);
++        plan.reset_for_reuse(
++            0,
++            BackendKind::XnuAdreno,
++            0,
++            xnu_batch_flags_for_chip(self.chip_id),
++        );
+         plan.set_ib_limits(
+             DESKTOP_MAX_DWORDS_PER_IB,
+             DESKTOP_MAX_BO_REFS_PER_IB,
+@@ -9924,9 +9953,7 @@ fn batch_commit_impl(
+             next_id,
+             BackendKind::XnuAdreno,
+             0,
+-            native_metal_schema::batch_flags::RELEASE_NO_SAMPLING
+-                | native_metal_schema::batch_flags::ALLOW_GMEM_BINNING
+-                | native_metal_schema::batch_flags::ALLOW_UBWC,
++            xnu_batch_flags_for_chip(d.chip_id),
+         );
+         replacement.set_ib_limits(
+             DESKTOP_MAX_DWORDS_PER_IB,
+@@ -12784,6 +12811,107 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+ mod tests {
+     use super::*;
+ 
++    fn make_test_device_with_chip_id(chip_id: u32) -> *mut NmV2Device {
++        let mut tr = backend_xnu_adreno::transport::MockXnuTransport::default();
++        tr.chip_id_override = Some(chip_id);
++        let backend = XnuAdrenoBackend::new(tr, 1).expect("mock backend for test chip id");
++        device_create_with_backend(backend)
++    }
++
++    #[test]
++    fn a840_m1_ffi_admits_chip_and_emits_sysmem_3d_pm4() {
++        use native_metal_schema::ADRENO840_CHIP_ID;
++        let mut dev = make_test_device_with_chip_id(ADRENO840_CHIP_ID);
++        assert!(!dev.is_null());
++        let mut info = NmV2DeviceInfo::default();
++        assert_eq!(nm_v2_device_get_info(dev, &mut info), NM_V2_OK);
++        assert_eq!(info.chip_id, ADRENO840_CHIP_ID);
++
++        let mut rt = NmV2ResourceInfo::default();
++        let mut vs = NmV2ResourceInfo::default();
++        let mut fs = NmV2ResourceInfo::default();
++        // 512x512 linear BGRA8 render target (stride 2048) for the Sysmem 3D path.
++        assert_eq!(
++            nm_v2_resource_alloc(
++                dev,
++                ResourceKind::Texture2D as u16,
++                512 * 2048,
++                4096,
++                PixelFormat::Bgra8Unorm as u16,
++                512,
++                512,
++                2048,
++                0,
++                &mut rt,
++            ),
++            NM_V2_OK
++        );
++        assert_eq!(
++            nm_v2_resource_alloc(dev, ResourceKind::ShaderBinary as u16, 4096, 4096, 0, 0, 0, 0, 0, &mut vs),
++            NM_V2_OK
++        );
++        assert_eq!(
++            nm_v2_resource_alloc(dev, ResourceKind::ShaderBinary as u16, 4096, 4096, 0, 0, 0, 0, 0, &mut fs),
++            NM_V2_OK
++        );
++
++        let mut batch: *mut NmV2CommandBatch = core::ptr::null_mut();
++        assert_eq!(nm_v2_batch_create(dev, &mut batch), NM_V2_OK);
++        let mut rp = NmV2RenderPassDesc::default();
++        // The caller still requests GMEM; A840 M1 must downgrade the pass to Sysmem.
++        rp.render_mode = RenderMode::Gmem as u32;
++        rp.color_count = 1;
++        rp.has_depth_stencil = 0;
++        rp.render_width = 512;
++        rp.render_height = 512;
++        rp.sample_count = 1;
++        rp.colors[0].token_id = rt.token_id;
++        rp.colors[0].token_generation = rt.token_generation;
++        rp.colors[0].token_kind = rt.token_kind;
++        rp.colors[0].token_flags = rt.token_flags;
++        rp.colors[0].load_action = LoadAction::Clear as u32;
++        rp.colors[0].store_action = StoreAction::Store as u32;
++        assert_eq!(nm_v2_batch_begin_render_pass(batch, &rp), NM_V2_OK);
++
++        let pso = NmV2RenderPipelineDesc {
++            vs_token_id: vs.token_id,
++            vs_token_generation: vs.token_generation,
++            vs_token_kind: vs.token_kind,
++            vs_token_flags: vs.token_flags,
++            fs_token_id: fs.token_id,
++            fs_token_generation: fs.token_generation,
++            fs_token_kind: fs.token_kind,
++            fs_token_flags: fs.token_flags,
++            mrt0_format: PixelFormat::Bgra8Unorm as u32,
++            color_write_mask: 0xF,
++            psize_loc: 255,
++            ..NmV2RenderPipelineDesc::default()
++        };
++        assert_eq!(nm_v2_batch_bind_render_pipeline(batch, &pso), NM_V2_OK);
++        assert_eq!(
++            nm_v2_batch_draw_primitives(batch, PrimitiveType::TriangleList as u32, 0, 3, 1, 0),
++            NM_V2_OK
++        );
++        assert_eq!(nm_v2_batch_end_render_pass(batch), NM_V2_OK);
++
++        let mut fence = 0u64;
++        assert_eq!(nm_v2_batch_commit(dev, batch, &mut fence), NM_V2_OK);
++        assert!(fence > 0);
++        assert_eq!(nm_v2_wait_fence(dev, fence, 1_000_000), NM_V2_OK);
++
++        let mut t = NmV2TelemetrySnapshot::default();
++        assert_eq!(nm_v2_device_get_telemetry(dev, &mut t), NM_V2_OK);
++        assert_eq!(t.gmem_pass_count, 0, "A840 M1 must not plan any GMEM pass");
++        assert_eq!(t.gmem_fused_pass_count, 0);
++        assert_eq!(t.sysmem_pass_count, 1, "the single render pass must run through Sysmem");
++        assert_eq!(t.ubwc_pass_count, 0);
++        assert_eq!(t.ubwc_alloc_count, 0);
++        assert!(t.submit_count >= 1, "PM4 emission/submit must succeed for A840");
++
++        nm_v2_batch_destroy(batch);
++        nm_v2_device_destroy(dev);
++    }
++
+     #[test]
+     fn ffi_batch_write_timestamp_validates_args_and_records_a_write() {
+         let mut dev: *mut NmV2Device = core::ptr::null_mut();
+diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
+index c3a4ab8..1ef2fd4 100644
+--- a/schema/include/native_metal/resource_contract.h
++++ b/schema/include/native_metal/resource_contract.h
+@@ -10,9 +10,10 @@
+ extern "C" {
+ #endif
+ 
+-/* Locked Adreno 740 / 750 hardware constants */
++/* Locked Adreno 740 / 750 / 840 hardware constants */
+ #define NM_ADRENO740_CHIP_ID              UINT32_C(0x43050a01)
+ #define NM_ADRENO750_CHIP_ID              UINT32_C(0x43051401)
++#define NM_ADRENO840_CHIP_ID              UINT32_C(0x44050a31)
+ #define NM_ADRENO740_GMEM_BASE            UINT64_C(0x0000000001000000)
+ #define NM_ADRENO740_GMEM_BYTES           UINT32_C(3145728)
+ #define NM_ADRENO740_VA_START             UINT64_C(0x0000000100000000)
+@@ -278,6 +279,11 @@ NM_STATIC_ASSERT(offsetof(NmResourceDescriptor, width) == 68, "NmResourceDescrip
+ NM_STATIC_ASSERT(offsetof(NmResourceDescriptor, height) == 72, "NmResourceDescriptor.height");
+ NM_STATIC_ASSERT(offsetof(NmResourceDescriptor, stride_bytes) == 76, "NmResourceDescriptor.stride_bytes");
+ 
++/* Adreno 8xx (gen8_2_1) family predicate: M1 admits Adreno 840 only. */
++static inline int nm_is_adreno8xx(uint32_t chip_id) {
++    return chip_id == NM_ADRENO840_CHIP_ID;
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/schema/rust/src/resource.rs b/schema/rust/src/resource.rs
+index d528a86..67509ad 100644
+--- a/schema/rust/src/resource.rs
++++ b/schema/rust/src/resource.rs
+@@ -3,10 +3,18 @@ use core::mem::{align_of, offset_of, size_of};
+ 
+ pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
+ pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
++/// Adreno 840 (`gen8_2_1`, OPD2511): 3 slices / 6 CCU / 18 MiB GMEM (AGXAccelerator report).
++pub const ADRENO840_CHIP_ID: u32 = 0x4405_0A31;
++
++/// Adreno 8xx (gen8) family predicate. M1 admits Adreno 840 only.
++#[inline]
++pub const fn is_adreno8xx_chip(chip_id: u32) -> bool {
++    chip_id == ADRENO840_CHIP_ID
++}
+ 
+ #[inline]
+ pub const fn is_supported_adreno_chip(chip_id: u32) -> bool {
+-    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID
++    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID || chip_id == ADRENO840_CHIP_ID
+ }
+ pub const ADRENO740_GMEM_BASE: u64 = 0x0000_0000_0100_0000;
+ pub const ADRENO740_GMEM_BYTES: u32 = 3_145_728;
+@@ -298,3 +306,22 @@ const _: () = {
+     assert!(offset_of!(NmResourceDescriptor, height) == 72);
+     assert!(offset_of!(NmResourceDescriptor, stride_bytes) == 76);
+ };
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a840_chip_id_is_admitted_and_family_isolated() {
++        assert_eq!(ADRENO840_CHIP_ID, 0x4405_0A31);
++        assert!(is_supported_adreno_chip(ADRENO840_CHIP_ID));
++        assert!(is_adreno8xx_chip(ADRENO840_CHIP_ID));
++        // Existing A740/A750 admission must not regress.
++        assert!(is_supported_adreno_chip(ADRENO740_CHIP_ID));
++        assert!(is_supported_adreno_chip(ADRENO750_CHIP_ID));
++        assert!(!is_adreno8xx_chip(ADRENO740_CHIP_ID));
++        assert!(!is_adreno8xx_chip(ADRENO750_CHIP_ID));
++        // Unknown/neighbouring chip ids stay rejected.
++        assert!(!is_supported_adreno_chip(0x4405_0A32));
++    }
++}
