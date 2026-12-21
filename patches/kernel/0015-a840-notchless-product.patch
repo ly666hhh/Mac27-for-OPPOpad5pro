@@ -1,0 +1,39 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.6: use the Mac16,10 (Mac mini M4) product identity in the ADT
+
+test37 showed the Mac17,11 Dynamic Island pill and top safe-area bar still drawn with
+oled-display, has-round-cornered-mac-display and partially-occluded-display all 0:
+macOS 27.3 keys the 2026 14-inch MacBook Pro PROLED XDR built-in display shape off the
+product identity. Change the user-visible ADT identity to Mac16,10 (Mac mini (M4, 2024)),
+a released Mac without a built-in notched display, while keeping the kernel-facing
+target-type/target-sub-type, compatible, board-id and chip-id unchanged.
+
+diff --git a/profiles/os/macos-27.3-26C5035r/profile.toml b/profiles/os/macos-27.3-26C5035r/profile.toml
+--- a/profiles/os/macos-27.3-26C5035r/profile.toml
++++ b/profiles/os/macos-27.3-26C5035r/profile.toml
+@@ -68,7 +68,7 @@
+ ["adt"."root"]
+ 
+ ["adt"."root"."string"]
+-"model" = "Mac17,11"
++"model" = "Mac16,10"
+ "target-type" = "K114c"
+ "target-sub-type" = "K114cAP"
+ "compatible" = "K114cAP"
+@@ -127,11 +127,11 @@
+ 
+ ["adt"."product"."string"]
+ # The product identity of Mac17,11, from Apple's DeviceTree.k114cap.
+-"product-name" = "MacBook Pro (14-inch PROLED XDR Display)"
+-"product-description" = "MacBook Pro (14-inch PROLED XDR Display)"
+-"fdr-product-type" = "Mac17,11"
+-"sub-product-type" = "Mac17,11"
+-"unique-model" = "K114cAP"
++"product-name" = "Mac mini (M4, 2024)"
++"product-description" = "Mac mini (M4, 2024)"
++"fdr-product-type" = "Mac16,10"
++"sub-product-type" = "Mac16,10"
++"unique-model" = "J773gAP"
+ "partition-style" = "macOS"
+ "compatible-device-fallback" = "Mac17,7"
+ "compatible-app-variant" = "MacFamily20,1"

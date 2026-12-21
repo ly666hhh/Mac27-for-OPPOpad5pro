@@ -409,6 +409,17 @@ jobs:
           echo "UniXNU after M3.5:"
           git -C ws/UniXNU diff --stat
 
+      - name: Apply Adreno 840 M3.6 notchless product identity profile patch (pure text)
+        run: |
+          K15="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0015-a840-notchless-product.patch"
+          if grep -q "GIT binary patch" "$K15" || grep -q "^Binary files " "$K15"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU apply --check "$K15"
+          git -C ws/UniXNU apply "$K15"
+          echo "UniXNU after M3.6:"
+          git -C ws/UniXNU diff --stat
+
       - name: Build macOS 27.3 userspace runtime (gpu-addon + trustcache)
         working-directory: ws/UniXNU
         run: |
