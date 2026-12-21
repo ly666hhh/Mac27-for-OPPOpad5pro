@@ -229,6 +229,19 @@ jobs:
           echo "NativeMetal after M1..M2.10:"
           git -C "$NM" diff --stat
 
+      - name: Apply Adreno 840 M2.12 small half-float diagnostic (pure text, on top of M2.10)
+        run: |
+          PATCH13="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0013-a840-small-half-diagnostic.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
+          if grep -q "GIT binary patch" "$PATCH13" || grep -q "^Binary files " "$PATCH13"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH13"
+          git -C "$NM" apply "$PATCH13"
+          echo "NativeMetal after M1..M2.12:"
+          git -C "$NM" diff --stat
+
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
           K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"
@@ -340,6 +353,17 @@ jobs:
             --volume-uuid "${{ inputs.volume_uuid }}"
           sudo chown "$(id -u):$(id -g)" "$OUT/runtime/data.dbr"
           ls -lh "$OUT/runtime/data.dbr"
+
+      - name: Apply Adreno 840 M2.12 no-partial-occlusion patch (pure text)
+        run: |
+          K7="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0007-a840-no-partial-occlusion.patch"
+          if grep -q "GIT binary patch" "$K7" || grep -q "^Binary files " "$K7"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU apply --check "$K7"
+          git -C ws/UniXNU apply "$K7"
+          echo "UniXNU after M2.12:"
+          git -C ws/UniXNU diff --stat
 
       - name: Build macOS 27.3 userspace runtime (gpu-addon + trustcache)
         working-directory: ws/UniXNU

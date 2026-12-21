@@ -1,0 +1,13 @@
+diff --git a/profiles/os/macos-27.3-26C5035r/profile.toml b/profiles/os/macos-27.3-26C5035r/profile.toml
+index 88aed44..5639164 100644
+--- a/profiles/os/macos-27.3-26C5035r/profile.toml
++++ b/profiles/os/macos-27.3-26C5035r/profile.toml
+@@ -154,7 +154,7 @@
+ "allow-32bit-apps" = 1
+ "oled-display" = 1
+ "has-round-cornered-mac-display" = 1
+-"partially-occluded-display" = 1
++"partially-occluded-display" = 0
+ "supports-burnin-mitigation" = 1
+ "display-mirroring" = 1
+ "sandman-support" = 1

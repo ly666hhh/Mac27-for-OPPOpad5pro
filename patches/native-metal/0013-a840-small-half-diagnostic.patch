@@ -1,0 +1,51 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index a2de506..81f9c93 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1446,6 +1446,46 @@ static os_log_t nm_v2_os_log(void) {
+     return sLog;
+ }
+ 
++// OPD2511 M2.12: one-shot descriptor diagnostics for the translucent-widget blur path.
++// The glass widgets (Calendar, Settings sidebar) are the only surfaces that downsample to a
++// half-float chain and upsample it, so a wrong sampler or texture field shows up as soft text
++// there while opaque UI stays crisp. Each helper prints a handful of records and then stops;
++// afterwards it is one relaxed load and a compare per pack. Nothing is logged for 8-bit UI.
++static void nm_v2_note_small_half_view(const NmA740TextureDescParams *p, const uint32_t *dw) {
++    static std::atomic<uint32_t> sSeen{0};
++    if (sSeen.load(std::memory_order_relaxed) >= 6u) return;
++    if (!p || !dw) return;
++    const bool half = (p->pixel_format == NM_FMT_RGBA16_FLOAT ||
++                       p->pixel_format == NM_FMT_RG16_FLOAT ||
++                       p->pixel_format == NM_FMT_R16_FLOAT);
++    if (!half) return;
++    // The blur chain's first level is a quarter of the panel (848x600 here) and each further
++    // level halves it; anything larger is the compositor's own full-screen surface.
++    if (p->width > 1024u || p->height > 1024u) return;
++    const uint32_t n = sSeen.fetch_add(1u, std::memory_order_relaxed);
++    if (n >= 6u) return;
++    os_log(nm_v2_os_log(),
++           "nmv2-small-half #%u %ux%u fmt=%u stride=%u mips=%u layers=%u layout=%u "
++           "tex3=0x%08x tex4=0x%08x tex6=0x%08x tex9=0x%08x",
++           n, p->width, p->height, (unsigned)p->pixel_format, p->stride_bytes,
++           p->mip_levels, p->depth_or_layers, (unsigned)p->layout,
++           dw[3], dw[4], dw[6], dw[9]);
++}
++
++static void nm_v2_note_sampler(const NmA740SamplerDescParams *sp, const uint32_t *dw) {
++    static std::atomic<uint32_t> sSeen{0};
++    if (sSeen.load(std::memory_order_relaxed) >= 6u) return;
++    if (!sp || !dw) return;
++    const uint32_t n = sSeen.fetch_add(1u, std::memory_order_relaxed);
++    if (n >= 6u) return;
++    os_log(nm_v2_os_log(),
++           "nmv2-sampler #%u samp0=0x%08x samp1=0x%08x samp2=0x%08x "
++           "minLod=%.3f maxLod=%.3f bias=%.3f minF=%u magF=%u mipF=%u aniso=%u",
++           n, dw[0], dw[1], dw[2],
++           (double)sp->lod_min_clamp, (double)sp->lod_max_clamp, (double)sp->lod_bias,
++           sp->min_filter, sp->mag_filter, sp->mip_filter, sp->max_anisotropy);
++}
++
+ static void nm_v2_oslog_err(const char *fmt, ...) {
+     static std::atomic<uint32_t> sOsLogCount{0};
+     const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);
