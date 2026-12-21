@@ -1,0 +1,33 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.1: report the presented frame formats in the [fb] line
+
+test33 needs to know which surface format WindowServer presents: the SM8850P DPU 13.0
+direct scanout fetches 8-bit BGRA only. The [fb] line now also prints native_legacy_formats
+(bgra/bga/rgha/refused and the GPU/CPU conversion counters), so one boot shows whether the
+direct flips can happen.
+
+diff --git a/package/IcelandLegacyDisplayProbe.cpp b/package/IcelandLegacyDisplayProbe.cpp
+--- a/package/IcelandLegacyDisplayProbe.cpp
++++ b/package/IcelandLegacyDisplayProbe.cpp
+@@ -680,7 +680,7 @@
+         (void)lastUs; (void)avgUs; (void)maxUs;
+         char line[512];
+         snprintf(line, sizeof line,
+-                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x) gop=(ready=%u handoff=%u) vse=[%llu,%llu,%llu,%llu,%llu,%llu]\n",
++                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x) gop=(ready=%u handoff=%u) vse=[%llu,%llu,%llu,%llu,%llu,%llu] fmt=(bgra=%u bga=%u rgha=%u ref=%u gpu=%u/%u cpu=%u/%u)\n",
+                  round * 5,
+                  (unsigned)native_legacy_swap_validation_calls,
+                  (unsigned)native_legacy_swap_accepted_count,
+@@ -705,7 +705,11 @@
+                  (unsigned)native_gop_ready, gpuHandoffPresenter ? 1u : 0u,
+                  (unsigned long long)vsyncEvents[0], (unsigned long long)vsyncEvents[1],
+                  (unsigned long long)vsyncEvents[2], (unsigned long long)vsyncEvents[3],
+-                 (unsigned long long)vsyncEvents[4], (unsigned long long)vsyncEvents[5]);
++                 (unsigned long long)vsyncEvents[4], (unsigned long long)vsyncEvents[5],
++                 (unsigned)native_legacy_formats[0], (unsigned)native_legacy_formats[1],
++                 (unsigned)native_legacy_formats[2], (unsigned)native_legacy_formats[3],
++                 (unsigned)native_legacy_formats[6], (unsigned)native_legacy_formats[7],
++                 (unsigned)native_legacy_formats[8], (unsigned)native_legacy_formats[9]);
+         fb_opd_puts(line);
+         if ((round == 7 || round == 12) && &armcpu_smp_running && &armcpu_core_timer && &armcpu_core_sgi) {
+             snprintf(line, sizeof line,

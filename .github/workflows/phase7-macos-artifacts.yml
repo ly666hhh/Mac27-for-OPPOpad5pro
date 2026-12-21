@@ -264,6 +264,17 @@ jobs:
           echo "UniXNU-iceland after M2.11:"
           git -C ws/UniXNU-iceland diff --stat
 
+      - name: Apply Adreno 840 M3.1 [fb] frame-format counters (pure text, on top of M2.8)
+        run: |
+          K9="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0009-a840-fb-format-counters.patch"
+          if grep -q "GIT binary patch" "$K9" || grep -q "^Binary files " "$K9"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU-iceland apply --check "$K9"
+          git -C ws/UniXNU-iceland apply "$K9"
+          echo "UniXNU-iceland after M3.1:"
+          git -C ws/UniXNU-iceland diff --stat
+
       - name: Apply Adreno 840 M2.9 IODisplay attach-step diagnostic (pure text, GopFramebuffer submodule)
         run: |
           K4="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0004-a840-iodisplay-attach-step.patch"
