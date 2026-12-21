@@ -1,0 +1,261 @@
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index dc240c39f5b978175c81de6089aebcffae024284..061592dae2414ce1b80927a11cae279f5985b69a 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -2361,12 +2361,16 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(nm_chip_a8xx, GRAS_SU_DEPTH_PLANE_CNTL, .z_mode = A6XX_LATE_Z));
+                     if (rs != NM_EMIT_OK) return rs;
+-                    rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(nm_chip_a8xx, RB_RENDER_CNTL, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB));
+-                    if (rs != NM_EMIT_OK) return rs;
+-                    rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(nm_chip_a8xx, GRAS_SU_RENDER_CNTL, .fs_disable = false));
+-                    if (rs != NM_EMIT_OK) return rs;
+-                    rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(nm_chip_a8xx, SP_RENDER_CNTL, .fs_disable = false));
+-                    if (rs != NM_EMIT_OK) return rs;
++                    // OPD2511 M2.5: Mesa tu6_emit_render_cntl<A8XX> is empty, so the A8XX
++                    // S8-only late-Z override must not write these three registers either.
++                    if (!nm_chip_a8xx) {
++                        rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(false, RB_RENDER_CNTL, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB));
++                        if (rs != NM_EMIT_OK) return rs;
++                        rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(false, GRAS_SU_RENDER_CNTL, .fs_disable = false));
++                        if (rs != NM_EMIT_OK) return rs;
++                        rs = dst_writer.emit_reg32(NM_PM4_PACK_A7_A8(false, SP_RENDER_CNTL, .fs_disable = false));
++                        if (rs != NM_EMIT_OK) return rs;
++                    }
+                 }
+                 const auto valid_r = [](uint32_t r) { return r < 0xFCu; };
+                 const uint32_t pipe_d_reg = mrt_ext_ptr ? mrt_ext_ptr->fs_depth_regid : 0xFCu;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index f527906a2b1426aef565c93e2ad46edabf7cb35d..dd1d8f6a260f9753226fdc1b474485a1706f3934 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -2466,7 +2466,10 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         NM_PM4_PACK_A7_A8(is_a8xx(), SP_CHICKEN_BITS_3, .dword = a750 ? 0x00800000u : 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), SP_HLSQ_DBG_ECO_CNTL, .dword = 0u),
+         A6XX_SP_DBG_ECO_CNTL(.dword = 0x10000000u),
+-        NM_PM4_PACK_A7_A8(is_a8xx(), PC_MODE_CNTL, .dword = a750 ? 0x00003f1fu : 0x00001f1fu),
++        // OPD2511 M2.5: A8XX PC_MODE_CNTL is 0x9b00 (A6XX-A7XX: 0x9804) and Mesa's
++        // a8xx_base_raw_magic_regs sets 0x00003f00, not the A740 0x00001f1f.
++        NM_PM4_PACK_A7_A8(is_a8xx(), PC_MODE_CNTL,
++            .dword = is_a8xx() ? 0x00003f00u : (a750 ? 0x00003f1fu : 0x00001f1fu)),
+         NM_PM4_PACK_A7_A8(is_a8xx(), PC_DBG_ECO_CNTL, .dword = 0x00100000u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), PC_UNKNOWN_9E24, .dword = a750 ? 0x01585600u : 0x21585600u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), VFD_DBG_ECO_CNTL, .dword = 0x00008000u),
+@@ -2557,13 +2560,42 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+             .nearestmipsnap = CLAMP_ROUND_TRUNCATE,
+             .destdatatypeoverride = true,
+         ),
+-        A6XX_TPL1_PS_ROTATION_CNTL(.dword = 0u),
++        // OPD2511 M2.5: Mesa a8xx_base_raw_magic_regs sets TPL1_PS_ROTATION_CNTL=4 on A8XX
++        // (0xb182) and TPL1_PS_SWIZZLE_CNTL=0 (0xb183). A740/A750 keep 0/0 verbatim.
++        is_a8xx() ? A6XX_TPL1_PS_ROTATION_CNTL(.dword = 4u) : A6XX_TPL1_PS_ROTATION_CNTL(.dword = 0u),
+         A6XX_TPL1_PS_SWIZZLE_CNTL(.dword = 0u),
+         A6XX_RB_MODE_CNTL(.dword = 0x00000010u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_MODE_CNTL, .dword = 0x2u),
+         A6XX_RB_UNKNOWN_8818(.dword = 0u),
+         A6XX_RB_ALPHA_TEST_CNTL(.dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), RB_LRZ_CNTL2, .dword = 0u),
++        // OPD2511 M2.5: the rest of Mesa a8xx_base_raw_magic_regs. The kernel programs none of
++        // these and CP_RESET_CONTEXT_STATE(ALL) wipes context state before every submit, so the
++        // A8XX defaults have to come from the user IB. All 22 are outside IcelandA840Protect[54]
++        // (handoff/phase7_a840/m2_5_evidence/a840_magic_regs_check.json: 22 writable, 0 protected).
++        // A740/A750 use NM_PM4_A7_ONLY so their byte stream is unchanged (reg == 0 -> skipped).
++        is_a8xx() ? A6XX_RB_UNKNOWN_8818(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_8819(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_881A(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_881B(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_881C(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_881D(.dword = 0u) : fd_reg_pair{},
++        is_a8xx() ? A6XX_RB_UNKNOWN_881E(.dword = 0u) : fd_reg_pair{},
++        // A8XX RB_RESOLVE_CNTL_5 (0x88f1) = 1. Mesa sets it once; leaving it 0 makes the RB
++        // resolve path wait for a prefetch that never starts.
++        is_a8xx() ? RB_RESOLVE_CNTL_5(A8XX, .dword = 0x00000001u) : fd_reg_pair{},
++        // A8XX SP_UNKNOWN_AB23 (0xab23) = 0.
++        is_a8xx() ? SP_UNKNOWN_AB23(A8XX, .dword = 0u) : fd_reg_pair{},
++        // A8XX PC_UNKNOWN_980B (0x980b) = 0x00800280 (A740 has no such register at this offset).
++        is_a8xx() ? PC_UNKNOWN_980B(A8XX, .dword = 0x00800280u) : fd_reg_pair{},
++        // A8XX GRAS_BIN_FOVEAT_XY_FDM[0..5] (0x8228..0x822d) = 0. A8XX has no HW VSC in this
++        // path, so the FDM offsets stay zero.
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 0, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 1, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 2, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 3, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 4, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
++        is_a8xx() ? GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 5, .xoffset = 0u, .yoffset = 0u) : fd_reg_pair{},
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_LRZ_QUALITY_LOOKUP_TABLE_REG, 0, .dword = 0x09510840u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_LRZ_QUALITY_LOOKUP_TABLE_REG, 1, .dword = 0x00000a62u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_QUALITY_BUFFER_INFO, .dword = 0u),
+@@ -2575,8 +2607,11 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_SU_CONSERVATIVE_RAS_CNTL, .dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_SU_VS_SIV_CNTL, .dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_CL_VS_CLIP_CULL_DISTANCE, .dword = 0u),
+-        NM_PM4_PACK_A7_A8(is_a8xx(), GRAS_SU_RENDER_CNTL, .dword = 0u),
+-        NM_PM4_PACK_A7_A8(is_a8xx(), SP_RENDER_CNTL, .dword = 0u),
++        // OPD2511 M2.5: Mesa tu6_emit_render_cntl<A8XX> is an empty specialisation (as is
++        // <A7XX>), so A8XX must not write GRAS_SU_RENDER_CNTL / SP_RENDER_CNTL here either.
++        // A740/A750 keep the original zero writes byte-for-byte.
++        is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, GRAS_SU_RENDER_CNTL, .dword = 0u),
++        is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, SP_RENDER_CNTL, .dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), VPC_REPLACE_MODE_CNTL, .dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), VPC_ROTATION_CNTL, .dword = 0u),
+         NM_PM4_PACK_A7_A8(is_a8xx(), VPC_SO_OVERRIDE, .disable = true),
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index cfa0013038b08e70c1ace49b3d9901aceb2b340a..694d411333d82659aba0e579d0b3dc0a4cc2672e 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -1522,13 +1522,16 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         .rt6_sysmem = true,
+         .rt7_sysmem = true,
+     );
+-    const auto rb_render = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_RENDER_CNTL,
++    // OPD2511 M2.5: Mesa tu6_emit_render_cntl<A8XX> (tu_cmd_buffer.cc:1082-1090) is an EMPTY
++    // specialisation, exactly like <A7XX>; only <A6XX> writes RB_RENDER_CNTL. Emit these on
++    // A740/A750 only, so the A8XX stream matches Mesa and no longer touches them.
++    const auto rb_render = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, RB_RENDER_CNTL,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+     );
+-    const auto gras_render_init = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_RENDER_CNTL, .fs_disable = false);
+-    const auto sp_render_init = NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_RENDER_CNTL, .fs_disable = false);
++    const auto gras_render_init = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, GRAS_SU_RENDER_CNTL, .fs_disable = false);
++    const auto sp_render_init = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, SP_RENDER_CNTL, .fs_disable = false);
+     const auto gras_sc = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_CNTL,
+         .single_prim_mode = raster_order_feedback ? FLUSH_PER_OVERLAP_AND_OVERWRITE : NO_FLUSH,
+         .raster_mode = TYPE_TILED,
+@@ -1884,6 +1887,8 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         gras_z_plane,
+     };
+     for (const auto &r : rp_pkt4) {
++        // OPD2511 M2.5: reg == 0 marks a register this chip must not write (A8XX render_cntl).
++        if (r.reg == 0u) continue;
+         st = writer.emit_reg32(r);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -2773,13 +2778,15 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
+         !sample_shading &&
+         fs_no_side_effects &&
+         (fs_empty || !has_enabled_color_writes);
+-    const auto rb_render_pso = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_RENDER_CNTL,
++    // OPD2511 M2.5: same as above - Mesa tu6_emit_render_cntl<A8XX> is empty, so the A8XX
++    // stream must not carry RB_RENDER_CNTL / GRAS_SU_RENDER_CNTL / SP_RENDER_CNTL.
++    const auto rb_render_pso = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, RB_RENDER_CNTL,
+         .fs_disable = disable_fs,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+     );
+-    const auto gras_render_pso = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_RENDER_CNTL, .fs_disable = disable_fs);
+-    const auto sp_render_pso = NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_RENDER_CNTL, .fs_disable = disable_fs);
++    const auto gras_render_pso = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, GRAS_SU_RENDER_CNTL, .fs_disable = disable_fs);
++    const auto sp_render_pso = writer.is_a8xx() ? fd_reg_pair{} : NM_PM4_PACK_A7_A8(false, SP_RENDER_CNTL, .fs_disable = disable_fs);
+     const bool prefetch_eoq =
+         link_ext && ((link_ext->flags & NM_LINK_FLAG_PREFETCH_END_OF_QUAD) != 0u);
+     const auto rb_z_plane = A6XX_RB_DEPTH_PLANE_CNTL(
+@@ -3137,6 +3144,8 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
+             sp_render_pso,
+         };
+         for (const auto &r : pipe_pkt4_dyn) {
++            // OPD2511 M2.5: reg == 0 marks a register this chip must not write (A8XX render_cntl).
++            if (r.reg == 0u) continue;
+             st = writer.emit_reg32(r);
+             if (st != NM_EMIT_OK) return st;
+         }
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index 824a5e249535c9b52e66be421cd0443890e0c9cb..f05bc38a996656d12f13ccaa02af436175726c77 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -513,6 +513,21 @@ int main(int argc, char **argv) {
+             else if (ty == 4u) i += 1u + (h & 0x7Fu); else ++i;
+         }
+         assert(found_blit2);
++        // OPD2511 M2.5: the second batch (IB2-style SDS words) must also be A8XX-clean and free
++        // of CP_PROTECT-guarded 0x8e07 writes.
++        (void)validate_a8xx_words(seg2.words);
++        for (size_t j = 0; j < seg2.words.size();) {
++            const uint32_t h2 = seg2.words[j]; const uint32_t ty2 = h2 >> 28u;
++            if (ty2 == 4u) {
++                const uint32_t reg2 = (h2 >> 8u) & 0x3FFFFu;
++                const uint32_t cnt2 = h2 & 0x7Fu;
++                if (reg2 <= 0x8e07u && reg2 + cnt2 > 0x8e07u) {
++                    std::fprintf(stderr, "A840 M2.5: second batch wrote CP_PROTECT 0x8e07\n");
++                    assert(false);
++                }
++                j += 1u + cnt2;
++            } else if (ty2 == 7u) { j += 1u + (h2 & 0x7FFFu); } else { ++j; }
++        }
+     }
+ 
+     // ---------- OPD2511 M2.4: A8XX RB/CCU/GMEM guard assertions ----------
+@@ -573,7 +588,71 @@ int main(int argc, char **argv) {
+                ((rb8.value >> 11u) & 0x7u) == ((rb7.value >> 11u) & 0x7u));
+     }
+ 
+-    std::printf("PASS: A840 M2.4 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++    // ---------- OPD2511 M2.5: A8XX raw_magic_regs + Mesa render_cntl parity ----------
++    // test24 K-DIAG3 proved the A8XX context raw_magic_regs were never written: the kernel
++    // programs none of them and CP_RESET_CONTEXT_STATE(ALL) wipes context state before every
++    // submit, so the defaults must come from the user IB. Mesa 85fda3b36405
++    // a8xx_base_raw_magic_regs is the full set for 0xffff44050A31.
++    {
++        const auto pc8 = PC_MODE_CNTL(A8XX, .dword = 0x00003f00u);
++        assert(pc8.reg == 0x00009b00u);
++        assert(pc8.value == 0x00003f00u);
++        const auto pc7 = PC_MODE_CNTL(A7XX, .dword = 0x00001f1fu);
++        assert(pc7.reg == 0x00009804u);
++        assert(pc8.reg != pc7.reg);
++        const auto rot8 = A6XX_TPL1_PS_ROTATION_CNTL(.dword = 4u);
++        assert(rot8.reg == 0x0000b182u && rot8.value == 4u);
++        const auto swz8 = A6XX_TPL1_PS_SWIZZLE_CNTL(.dword = 0u);
++        assert(swz8.reg == 0x0000b183u && swz8.value == 0u);
++        const auto res5 = RB_RESOLVE_CNTL_5(A8XX, .dword = 0x00000001u);
++        assert(res5.reg == 0x000088f1u && res5.value == 1u);
++        const auto pc980b = PC_UNKNOWN_980B(A8XX, .dword = 0x00800280u);
++        assert(pc980b.reg == 0x0000980bu && pc980b.value == 0x00800280u);
++        for (uint32_t i = 0; i < 6u; ++i) {
++            const auto fov = GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, i, .xoffset = 0u, .yoffset = 0u);
++            assert(fov.reg == (0x00008228u + i));
++            assert(fov.value == 0u);
++        }
++        assert(A6XX_RB_UNKNOWN_8818(.dword = 0u).reg == 0x00008818u);
++        assert(A6XX_RB_UNKNOWN_881E(.dword = 0u).reg == 0x0000881eu);
++        assert(RB_LRZ_CNTL2(A8XX, .dword = 0u).reg == 0x00008899u);
++        assert(SP_UNKNOWN_AB01(A8XX, .dword = 0u).reg == 0x0000ab01u);
++        assert(SP_HLSQ_MODE_CNTL(A8XX, .dword = 0u).reg == 0x0000ab02u);
++        assert(SP_UNKNOWN_AB23(A8XX, .dword = 0u).reg == 0x0000ab23u);
++    }
++    {
++        static const uint32_t kMust[] = {
++            0x9b00u, 0xb182u, 0xb183u, 0x88f1u, 0x980bu,
++            0x8228u, 0x8229u, 0x822au, 0x822bu, 0x822cu, 0x822du,
++            0x8818u, 0x8819u, 0x881au, 0x881bu, 0x881cu, 0x881du, 0x881eu,
++            0x8899u, 0xab01u, 0xab02u, 0xab23u,
++        };
++        for (uint32_t reg : kMust) {
++            uint32_t v = 0u;
++            if (!last_reg_value_m22(seg.words, reg, &v)) {
++                std::fprintf(stderr, "A840 M2.5: A8XX magic reg 0x%05x missing from the 3D IB\n", reg);
++                assert(false);
++            }
++        }
++        uint32_t v = 0u;
++        assert(last_reg_value_m22(seg.words, 0x9b00u, &v) && v == 0x00003f00u);
++        assert(last_reg_value_m22(seg.words, 0xb182u, &v) && v == 4u);
++        assert(last_reg_value_m22(seg.words, 0x88f1u, &v) && v == 1u);
++        assert(last_reg_value_m22(seg.words, 0x980bu, &v) && v == 0x00800280u);
++        assert(!last_reg_value_m22(seg.words, 0x9804u, &v));
++    }
++    {
++        static const uint32_t kRenderCntl[] = {0x8801u, 0x8088u, 0xa9aau};
++        for (uint32_t reg : kRenderCntl) {
++            uint32_t v = 0u;
++            if (last_reg_value_m22(seg.words, reg, &v)) {
++                std::fprintf(stderr, "A840 M2.5: A8XX stream wrote render_cntl 0x%05x=0x%x\n", reg, v);
++                assert(false);
++            }
++        }
++    }
++
++    std::printf("PASS: A840 M2.5 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
