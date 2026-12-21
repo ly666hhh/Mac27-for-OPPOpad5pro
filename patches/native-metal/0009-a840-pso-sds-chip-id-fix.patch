@@ -1,0 +1,317 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -158,6 +158,32 @@
+ /* Pre-compile the immutable subset of a render pipeline's A740 register state into raw PM4
+  * dwords for upload into a persistent state segment bound via `CP_SET_DRAW_STATE` (group_id=0).
+  * Returns NM_EMIT_ERR_OUT_OF_CAPACITY if out_capacity_words is smaller than required. */
++/* OPD2511 M2.7: chip-aware PSO SDS baking.
++ *
++ * The prebaked CP_SET_DRAW_STATE group must use the *runtime* chip's register encodings.
++ * Passing 0 keeps the historical A740 behaviour, so existing A740/A750 callers are
++ * byte-identical. Adreno 840 callers pass NM_ADRENO840_CHIP_ID (0x44050a31).
++ */
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state_for_chip(
++    uint32_t chip_id,
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    uint32_t *out_words,
++    uint32_t out_capacity_words,
++    uint32_t *out_word_count);
++
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++    uint32_t chip_id,
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    uint32_t *out_words,
++    uint32_t out_capacity_words,
++    uint32_t *out_word_count);
++
+ NmEmitStatus nm_pm4_a740_compile_pso_draw_state(
+     const NmRenderPipelinePayload *pl,
+     const NmRenderPipelineMrtExtPayload *mrt_ext,
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -11218,7 +11218,8 @@
+     return (n == rd.size()) ? NM_EMIT_OK : NM_EMIT_ERR_OUT_OF_CAPACITY;
+ }
+ 
+-NmEmitStatus nm_pm4_a740_compile_pso_draw_state(
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state_for_chip(
++    uint32_t chip_id,
+     const NmRenderPipelinePayload *pl,
+     const NmRenderPipelineMrtExtPayload *mrt_ext,
+     const NmRenderPipelineLinkageExtPayload *link_ext,
+@@ -11234,6 +11235,9 @@
+     try {
+ #endif
+         nm::pm4::IbLimits lim{};
++        // OPD2511 M2.7: bake the PSO SDS with the *runtime* chip's encodings. 0 keeps the
++        // historical A740 default so existing callers stay byte-identical.
++        lim.chip_id = (chip_id != 0u) ? chip_id : NM_ADRENO740_CHIP_ID;
+         lim.max_segments = 1;
+         lim.emit_ib1_preamble = false;
+         lim.max_dwords_per_ib = 1024u;
+@@ -11265,7 +11269,8 @@
+ #endif
+ }
+ 
+-NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning(
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++    uint32_t chip_id,
+     const NmRenderPipelinePayload *pl,
+     const NmRenderPipelineMrtExtPayload *mrt_ext,
+     const NmRenderPipelineLinkageExtPayload *link_ext,
+@@ -11281,6 +11286,8 @@
+     try {
+ #endif
+         nm::pm4::IbLimits lim{};
++        // OPD2511 M2.7: see nm_pm4_a740_compile_pso_draw_state_for_chip.
++        lim.chip_id = (chip_id != 0u) ? chip_id : NM_ADRENO740_CHIP_ID;
+         lim.max_segments = 1;
+         lim.emit_ib1_preamble = false;
+         lim.max_dwords_per_ib = 1024u;
+@@ -11312,6 +11319,34 @@
+ #endif
+ }
+ 
++// OPD2511 M2.7: historical A740/A750 entry points, kept byte-identical. They bake with the
++// default A740 encodings; Adreno 840 callers must use the *_for_chip variants above.
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state(
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    uint32_t *out_words,
++    uint32_t out_capacity_words,
++    uint32_t *out_word_count) {
++    return nm_pm4_a740_compile_pso_draw_state_for_chip(NM_ADRENO740_CHIP_ID, pl, mrt_ext,
++                                                       link_ext, ext2, out_words,
++                                                       out_capacity_words, out_word_count);
++}
++
++NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning(
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    uint32_t *out_words,
++    uint32_t out_capacity_words,
++    uint32_t *out_word_count) {
++    return nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++        NM_ADRENO740_CHIP_ID, pl, mrt_ext, link_ext, ext2, out_words, out_capacity_words,
++        out_word_count);
++}
++
+ void nm_pm4_a740_get_fb_guard_stats(NmPm4FbGuardStats *out_stats) {
+     if (!out_stats) return;
+     out_stats->gmem_kept = nm::pm4::g_fb_guard_gmem_kept.load(std::memory_order_relaxed);
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -652,6 +652,112 @@
+         }
+     }
+ 
++    // ---------- OPD2511 M2.7: PSO prebaked SDS must bake with the runtime chip_id ----------
++    // test26 (K-DIAG4) showed the 207-word CP_SET_DRAW_STATE group carrying raw A7XX offsets on
++    // an A8XX device: 0x9301 (A7XX VPC_VS_CNTL; on A8XX that offset is VPC_GS_CNTL),
++    // 0x9b01 (A7XX PC_VS_CNTL; on A8XX that offset is PC_CNTL), plus the A7XX-only
++    // 0x9101/0x9311/0x8001/0x9104/0x9314/0x809b. Root cause was IbLimits{} defaulting to A740.
++    {
++        NmRenderPipelinePayload pso_pl{};
++        pso_pl.vs_va = 0x0000000108410000ULL;
++        pso_pl.fs_va = 0x0000000108411000ULL;
++        pso_pl.vs_instrlen = 1; pso_pl.fs_instrlen = 1;
++        pso_pl.vs_constlen_vec4s = 4; pso_pl.fs_constlen_vec4s = 4;
++        pso_pl.vs_full_regs = 4; pso_pl.vs_half_regs = 2;
++        pso_pl.fs_full_regs = 4; pso_pl.fs_half_regs = 2;
++        pso_pl.vs_branchstack = 1; pso_pl.fs_branchstack = 1;
++        pso_pl.vpc_stride = 4; pso_pl.pos_loc = 0; pso_pl.psize_loc = 255;
++        pso_pl.vfd_vertex_regid = 0xFCu; pso_pl.vfd_instance_regid = 0xFCu;
++        pso_pl.ps_ij_persp_pixel_regid = 0xFCu;
++        pso_pl.sample_count = 1; pso_pl.color_write_mask = 0xFu;
++        pso_pl.mrt0_format = NM_FMT_BGRA8_UNORM; pso_pl.ps_output_regid = 0;
++
++        // Every A7XX offset test26 caught in the SDS word stream.
++        static const uint32_t kA7xxSdsOffsets[] = {
++            0x9301u, // A7XX VPC_VS_CNTL   -> A8XX 0x9300 VPC_VS_CNTL (0x9301 is VPC_GS_CNTL)
++            0x9b01u, // A7XX PC_VS_CNTL    -> A8XX 0x9b02 PC_VS_CNTL  (0x9b01 is PC_CNTL)
++            0x9101u, // A7XX VPC_VS_CLIP_CULL_CNTL      (A6XX-A7XX only)
++            0x9311u, // A7XX VPC_VS_CLIP_CULL_CNTL_V2   (A6XX-A7XX only)
++            0x8001u, // A7XX GRAS_CL_VS_CLIP_CULL_DISTANCE (A6XX-A7XX only)
++            0x9104u, // A7XX VPC_VS_SIV_CNTL            (A6XX-A7XX only)
++            0x9314u, // A7XX VPC_VS_SIV_CNTL_V2 -> A8XX 0x9314 VPC_ATTR_BUF_GMEM_SIZE
++            0x809bu, // A7XX GRAS_SU_VS_SIV_CNTL        (A6XX-A7XX only)
++        };
++
++        auto check_pso = [&](const char *label, bool binning) {
++            uint32_t words[1024] = {};
++            uint32_t written = 0u;
++            NmEmitStatus pst = binning
++                ? nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++                      NM_ADRENO840_CHIP_ID, &pso_pl, nullptr, nullptr, nullptr, words,
++                      (uint32_t)(sizeof(words) / sizeof(words[0])), &written)
++                : nm_pm4_a740_compile_pso_draw_state_for_chip(
++                      NM_ADRENO840_CHIP_ID, &pso_pl, nullptr, nullptr, nullptr, words,
++                      (uint32_t)(sizeof(words) / sizeof(words[0])), &written);
++            if (pst != NM_EMIT_OK) {
++                std::fprintf(stderr, "A840 M2.7: %s PSO SDS bake failed status=%d\n", label, (int)pst);
++                assert(false);
++            }
++            assert(written > 0u);
++            std::vector<uint32_t> v(words, words + written);
++
++            // 1) every register in the baked group must be A8XX-legal and CP_PROTECT-free
++            const uint32_t checked = validate_a8xx_words(v);
++            if (g_cp_protect_hit_count != 0u) {
++                std::fprintf(stderr,
++                             "A840 M2.7: %s PSO SDS wrote %u offset(s) inside CP_PROTECT\n",
++                             label, g_cp_protect_hit_count);
++                assert(false);
++            }
++
++            // 2) the A8XX encodings must be present
++            uint32_t vv = 0u;
++            if (!last_reg_value_m22(v, 0x9300u, &vv)) {
++                std::fprintf(stderr, "A840 M2.7: %s missing A8XX VPC_VS_CNTL 0x9300\n", label);
++                assert(false);
++            }
++            if (!last_reg_value_m22(v, 0x9b02u, &vv)) {
++                std::fprintf(stderr, "A840 M2.7: %s missing A8XX PC_VS_CNTL 0x9b02\n", label);
++                assert(false);
++            }
++
++            // 3) no A7XX offset may appear
++            for (uint32_t reg : kA7xxSdsOffsets) {
++                if (last_reg_value_m22(v, reg, &vv)) {
++                    std::fprintf(stderr,
++                                 "A840 M2.7: %s PSO SDS still carries A7XX offset 0x%04x=0x%x\n",
++                                 label, reg, vv);
++                    assert(false);
++                }
++            }
++            std::printf("M2.7 %s PSO SDS: %u words, %u A8XX regs checked, 0 CP_PROTECT\n",
++                        label, written, checked);
++        };
++        check_pso("immutable", false);
++        check_pso("binning", true);
++
++        // 4) the legacy entry point must stay byte-identical to A740 (zero regression)
++        {
++            uint32_t w740[1024] = {};
++            uint32_t n740 = 0u;
++            uint32_t w840[1024] = {};
++            uint32_t n840 = 0u;
++            assert(nm_pm4_a740_compile_pso_draw_state(&pso_pl, nullptr, nullptr, nullptr, w740,
++                                                     1024u, &n740) == NM_EMIT_OK);
++            assert(nm_pm4_a740_compile_pso_draw_state_for_chip(
++                       NM_ADRENO740_CHIP_ID, &pso_pl, nullptr, nullptr, nullptr, w840, 1024u,
++                       &n840) == NM_EMIT_OK);
++            assert(n740 == n840);
++            assert(std::memcmp(w740, w840, (size_t)n740 * sizeof(uint32_t)) == 0);
++            // and A740 really does use the A7XX offsets (proves the knob is wired)
++            std::vector<uint32_t> v740(w740, w740 + n740);
++            uint32_t vv = 0u;
++            assert(last_reg_value_m22(v740, 0x9301u, &vv));
++            assert(last_reg_value_m22(v740, 0x9b01u, &vv));
++            assert(!last_reg_value_m22(v740, 0x9300u, &vv));
++        }
++    }
++
+     // ---------- OPD2511 M2.6: A8XX offset-move / invalid-register audit ----------
+     // The pinned a6xx.xml shows 221 registers change offset on A8XX and 261 offsets are
+     // shared with a DIFFERENT A6XX/A7XX register. A pack call that keeps the A7XX variant
+@@ -703,7 +809,7 @@
+         }
+     }
+ 
+-    std::printf("PASS: A840 M2.6 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs/offset-audit state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++    std::printf("PASS: A840 M2.7 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs/offset-audit/PSO-SDS-chip-id state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -239,6 +239,18 @@
+         opcode_out: *mut u32,
+     ) -> i32;
+     fn nm_pm4_a740_last_error_detail() -> *const core::ffi::c_char;
++    fn nm_pm4_a740_compile_pso_draw_state_for_chip(
++        chip_id: u32,
++        pl: *const NmPm4RenderPipelinePayload,
++        mrt_ext: *const NmPm4RenderPipelineMrtExtPayload,
++        link_ext: *const NmPm4RenderPipelineLinkageExtPayload,
++        ext2: *const NmPm4RenderPipelineExt2Payload,
++        out_words: *mut u32,
++        out_capacity_words: u32,
++        out_word_count: *mut u32,
++    ) -> NmPm4EmitStatus;
++
++    #[allow(dead_code)]
+     fn nm_pm4_a740_compile_pso_draw_state(
+         pl: *const native_metal_schema::NmRenderPipelinePayload,
+         mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
+@@ -248,6 +260,18 @@
+         out_capacity_words: u32,
+         out_word_count: *mut u32,
+     ) -> i32;
++    fn nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++        chip_id: u32,
++        pl: *const NmPm4RenderPipelinePayload,
++        mrt_ext: *const NmPm4RenderPipelineMrtExtPayload,
++        link_ext: *const NmPm4RenderPipelineLinkageExtPayload,
++        ext2: *const NmPm4RenderPipelineExt2Payload,
++        out_words: *mut u32,
++        out_capacity_words: u32,
++        out_word_count: *mut u32,
++    ) -> NmPm4EmitStatus;
++
++    #[allow(dead_code)]
+     fn nm_pm4_a740_compile_pso_draw_state_binning(
+         pl: *const native_metal_schema::NmRenderPipelinePayload,
+         mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
+@@ -4306,6 +4330,8 @@
+             Err(rc) => return rc,
+         };
+         let d = unsafe { &*dev };
++        // OPD2511 M2.7: the PSO SDS must be baked with this device's register encodings.
++        let chip_id = d.chip_id;
+         let Ok(g) = d.inner.lock() else {
+             return NM_V2_ERR_FAULT;
+         };
+@@ -4327,7 +4353,8 @@
+         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
+         {
+             let st = unsafe {
+-                nm_pm4_a740_compile_pso_draw_state(
++                nm_pm4_a740_compile_pso_draw_state_for_chip(
++                    chip_id,
+                     &pso_pl,
+                     mrt_pl.as_ref().map_or(core::ptr::null(), |m| m as *const _),
+                     link.as_ref().map_or(core::ptr::null(), |l| l as *const _),
+@@ -4395,6 +4422,8 @@
+             Err(rc) => return rc,
+         };
+         let d = unsafe { &*dev };
++        // OPD2511 M2.7: the PSO SDS must be baked with this device's register encodings.
++        let chip_id = d.chip_id;
+         let Ok(g) = d.inner.lock() else {
+             return NM_V2_ERR_FAULT;
+         };
+@@ -4416,7 +4445,8 @@
+         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
+         {
+             let st = unsafe {
+-                nm_pm4_a740_compile_pso_draw_state_binning(
++                nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
++                    chip_id,
+                     &pso_pl,
+                     mrt_pl.as_ref().map_or(core::ptr::null(), |m| m as *const _),
+                     link.as_ref().map_or(core::ptr::null(), |l| l as *const _),
