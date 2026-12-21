@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Patches must keep their exact bytes: a CRLF checkout makes `git apply` fail
+# on every hunk, and the CI applies them straight from this tree.
+patches/** -text
+.github/workflows/** text eol=lf
