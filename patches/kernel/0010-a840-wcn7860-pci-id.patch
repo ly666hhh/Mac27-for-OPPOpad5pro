@@ -1,0 +1,40 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.4: let ath12k's Wi-Fi 7 PCI driver claim the WCN7860 (17cb:110e)
+
+nw_wifi_start failed with rc=-19 (ENODEV) at stage=1: the board passes
+g_dev.device = (gHw.epId >> 16) = 0x110e (EP 0x110e17cb), but
+ath12k_wifi7_pci_id_table only listed QCN9274 (0x1109), WCN7850 (0x1107) and
+QCC2072 (0x1112), so nw_pci.c's pci_register_driver() found no match and
+returned -ENODEV. Add the WCN7860 id and let its probe take the WCN7850
+hw2.0 branch (same PCI ops, MSI config, window map and BDF search).
+
+Apply in the Ath12kWifi module (UniXNU-sheng submodule):
+  git -C <ws>/UniXNU-sheng/drivers/Ath12kWifi apply -p1 <this patch>
+
+diff --git a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
+--- a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
++++ b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
+@@ -20,6 +20,7 @@
+ #define QCN9274_DEVICE_ID		0x1109
+ #define WCN7850_DEVICE_ID		0x1107
+ #define QCC2072_DEVICE_ID		0x1112
++#define WCN7860_DEVICE_ID		0x110e
+ 
+ #define ATH12K_PCI_W7_SOC_HW_VERSION_1	1
+ #define ATH12K_PCI_W7_SOC_HW_VERSION_2	2
+@@ -34,6 +35,7 @@
+ static const struct pci_device_id ath12k_wifi7_pci_id_table[] = {
+ 	{ PCI_VDEVICE(QCOM, QCN9274_DEVICE_ID) },
+ 	{ PCI_VDEVICE(QCOM, WCN7850_DEVICE_ID) },
++	{ PCI_VDEVICE(QCOM, WCN7860_DEVICE_ID) },
+ 	{ PCI_VDEVICE(QCOM, QCC2072_DEVICE_ID) },
+ 	{}
+ };
+@@ -131,6 +133,7 @@
+ 			return -EOPNOTSUPP;
+ 		}
+ 		break;
++	case WCN7860_DEVICE_ID:
+ 	case WCN7850_DEVICE_ID:
+ 		ab->id.bdf_search = ATH12K_BDF_SEARCH_BUS_AND_BOARD;
+ 		ab_pci->msi_config = &ath12k_wifi7_msi_config[0];
