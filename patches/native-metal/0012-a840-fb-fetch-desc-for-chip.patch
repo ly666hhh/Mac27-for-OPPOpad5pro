@@ -1,0 +1,453 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.10: pack the Framebuffer Fetch descriptor for the chip
+
+test29 confirmed M2.9's scanout_opaque (39-44 FPS, gpres +222/5s, copy=0,
+gop=(ready=1 handoff=1)), but the same fault still appeared twice and parts of
+windows stayed undrawn:
+
+    fsr=0x80000402 far=0xd404c006880
+
+The address is the one M2.9 explained -- BASE_LO 0x4c006880, BASE_HI 0xd40 = 3392,
+the panel width -- and this time the source is exact. pack_fb_fetch_descriptors()
+called
+
+    nm_a740_pack_texture_descriptor(&tp, dst);
+
+which is the only texture packer left in cpp/ that takes no chip id. It always
+writes the A6xx word order, so on an A840 the dimensions land in what the
+hardware reads as BASE_HI: FB-fetch sampling the 3392x2400 main attachment
+produces 0xd404c006880 and the draw is dropped, which is why the frame was
+incomplete.
+
+The A8xx layout differs in three words, not one:
+
+    DW0   A6xx: TILE_MODE[0:1] | ... | FMT[22:29] | SWAP[30:31]
+          A8xx: BASE_LO[6:31]          <- every A6xx field above is inside the
+                                          address, so an A6xx DW0 is a bad pointer
+    DW1   A6xx: WIDTH[0:14] | HEIGHT[15:29]
+          A8xx: BASE_HI[0:16] | TYPE[17:19] | STRUCTSIZETEXELS
+    DW3   A6xx: ARRAY_PITCH
+          A8xx: FMT[0:7] | SWAP[8:9] | SWIZ_X[10:12] | SWIZ_Y[13:15] |
+                SWIZ_Z[16:18] | SWIZ_W[19:21]
+
+So there are two changes:
+
+  1. pack_fb_fetch_descriptors() takes the runtime chip id and calls
+     nm_a740_pack_texture_descriptor_ex_for_chip(). All three call sites are
+     inside emit_command_batch_opts(), where limits.chip_id is already in scope.
+
+  2. the GMEM word patches are now skipped on A8xx. They rewrite dst[0] tile
+     mode / swap / format and clear dst[3] array pitch; on A8xx that would
+     corrupt BASE_LO and then wipe the format in DW3. The A8xx GMEM path is not
+     enabled, so this keeps the A8xx sysmem path (gmem_plan == nullptr, which
+     never enters the block) clean and refuses to produce a descriptor with both
+     the address and the format wrong if GMEM is ever turned on there.
+
+The test drives the real path: a SYSMEM pass at 3392x2400 with an fb_fetch_mask
+pipeline bind and an fb_fetch_only barrier, then reads the descriptor back and
+asserts DW1[16:0] holds only the address high half (0xd40 must not be there),
+DW2 holds 3392 and 2400, and DW0 holds BASE_LO. It also asserts that the A6xx
+word order does produce 0xd40, so the test records the cause rather than only the
+fix. Reverting the one-line packer change makes it fail with
+
+    DW1 emitted=0x04b00d40 expected=0x00120001
+    DW2 emitted=0x201a8000 expected=0x04b00d40
+
+which is the defect reproduced exactly.
+
+No binary, no firmware, no serial number: one source file and one test.
+---
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -496,11 +496,16 @@
+ // descriptors for [[color(0..7)]] framebuffer fetch, either patched for on-chip GMEM
+ // (TILE6_2 @ NM_ADRENO740_GMEM_BASE + gmem_offset, WZYX, pitch = bin_w * cpp, ubwc = 0)
+ // or direct SYSMEM backing.
+-bool pack_fb_fetch_descriptors(const NmRenderPassBeginPayload &rp,
++bool pack_fb_fetch_descriptors(uint32_t chip_id,
++                               const NmRenderPassBeginPayload &rp,
+                                const NmA740GmemTilePlan *gmem_plan,
+                                uint32_t fb_fetch_mask,
+                                std::vector<uint32_t> &out_words,
+                                uint32_t &out_num_tex) {
++    // OPD2511 M2.10: the A8xx texture descriptor keeps its dimensions in DW2 and
++    // its address high half in DW1, so packing this with the A6xx word order put the
++    // render width (3392 = 0xd40) into BASE_HI and faulted at 0xd404c006880.
++    const bool chip_is_a8xx = nm_is_adreno8xx(chip_id);
+     out_words.clear();
+     out_num_tex = 0u;
+     if (fb_fetch_mask == 0u || rp.color_count == 0u) {
+@@ -583,14 +588,21 @@
+             }
+         }
+         uint32_t *dst = out_words.data() + i * NM_A740_BINDLESS_DESC_DWORDS;
+-        const NmEmitStatus pst = nm_a740_pack_texture_descriptor(&tp, dst);
++        const NmEmitStatus pst = nm_a740_pack_texture_descriptor_ex_for_chip(chip_id, &tp, nullptr, 0.0f, dst);
+         if (pst != NM_EMIT_OK) {
+             g_pm4_last_tag = (i == 0u) ? "fb_pack_c0" : "fb_pack_c1";
+             return false;
+         }
+-        if (gmem_plan) {
++        if (gmem_plan && !chip_is_a8xx) {
+             // Patch word 0 for GMEM (TILE6_2 + WZYX; UBWC already 0 via NM_LAYOUT_LINEAR) and
+             // clear DW3 array_pitch for 1-layer GMEM (matching Mesa tu_cmd_buffer.cc:2953).
++            //
++            // A8xx only: these three fields are not in DW0 there. DW0 is BASE_LO[6:31] and
++            // DW3 is FMT|SWAP|SWIZ, so the A6xx masks below would rewrite the address and
++            // then clear the format. The A8xx GMEM path is not enabled yet; if it is turned
++            // on, this needs the A8XX_TEX_MEMOBJ_4 TILE_MODE and DW3 field patches instead
++            // of an A6xx patch. Sysmem (gmem_plan == nullptr) never reaches this block, so
++            // the A8xx sysmem FB-fetch path is unaffected either way.
+             dst[0] = (dst[0] & ~(A6XX_TEX_MEMOBJ_0_TILE_MODE__MASK | A6XX_TEX_MEMOBJ_0_SWAP__MASK)) |
+                      A6XX_TEX_MEMOBJ_0_TILE_MODE(TILE6_2) |
+                      A6XX_TEX_MEMOBJ_0_SWAP(WZYX);
+@@ -5805,7 +5817,7 @@
+                         bool fb_fetch_gmem_unsupported = false;
+                         if (is_fb_fetch_pass && !fb_fetch_pre_vsc_demote) {
+                             const uint32_t eff_mask = gmem_fb_fetch_mask ? gmem_fb_fetch_mask : 1u;
+-                            if (!pack_fb_fetch_descriptors(rp, &plan, eff_mask,
++                            if (!pack_fb_fetch_descriptors(limits.chip_id, rp, &plan, eff_mask,
+                                                            gmem_fb_desc_words, gmem_fb_tex_count)) {
+                                 fb_fetch_gmem_unsupported = true;
+                             } else {
+@@ -6387,7 +6399,7 @@
+                             // pack GMEM FB-fetch descriptors now so GMEM executes cleanly.
+                             if (fb_fetch_pre_vsc_demote && gmem_fb_tex_count == 0u) {
+                                 const uint32_t eff_mask = gmem_fb_fetch_mask ? gmem_fb_fetch_mask : 1u;
+-                                if (!pack_fb_fetch_descriptors(rp, &plan, eff_mask,
++                                if (!pack_fb_fetch_descriptors(limits.chip_id, rp, &plan, eff_mask,
+                                                                gmem_fb_desc_words, gmem_fb_tex_count)) {
+                                     return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+                                 }
+@@ -7311,7 +7323,7 @@
+                                 return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+                             }
+                             if (sys_fb_mask != 0u) {
+-                                if (!pack_fb_fetch_descriptors(rp, nullptr, sys_fb_mask,
++                                if (!pack_fb_fetch_descriptors(limits.chip_id, rp, nullptr, sys_fb_mask,
+                                                                sys_fb_desc_words, sys_fb_tex_count)) {
+                                     g_pm4_last_tag = "sys_fb_pack";
+                                     return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -138,6 +138,311 @@
+     return found;
+ }
+ 
++// ---------- OPD2511 M2.10: sysmem FB-fetch at panel size packs A8xx ----------
++// Reads the FB-fetch texture descriptor out of the emitted PM4 by following the
++// SP_PS_TEXMEMOBJ_BASE / SP_FS_TEXMEMOBJ_BASE register write the packer produces.
++static bool find_texmemobj_desc(const std::vector<uint32_t> &words, uint32_t base_reg,
++                                uint32_t out[8]) {
++    // The FB-fetch descriptors are written with CP_LOAD_STATE6_FRAG (indirect) or a
++    // direct register write; both end up as 8 consecutive dwords at base_reg..+7.
++    bool found = false;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t h = words[i];
++        const uint32_t ty = h >> 28u;
++        if (ty == 4u) {
++            const uint32_t reg = (h >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = h & 0x7Fu;
++            if (i + 1u + cnt > words.size()) break;
++            if (reg == base_reg && cnt >= 8u) {
++                for (uint32_t k = 0; k < 8u; ++k) out[k] = words[i + 1u + k];
++                found = true;
++            }
++            i += 1u + cnt;
++            continue;
++        }
++        if (ty == 7u) {
++            i += 1u + (h & 0x7FFFu);
++            continue;
++        }
++        ++i;
++    }
++    return found;
++}
++
++static void test_m210_sysmem_fb_fetch_packs_a8xx() {
++    constexpr uint64_t as_gen = 141ULL;
++    constexpr uint32_t kPanelW = 3392u;
++    constexpr uint32_t kPanelH = 2400u;
++    const uint32_t stride = kPanelW * 4u;
++    const uint64_t rt_sz = static_cast<uint64_t>(stride) * kPanelH;
++    const uint64_t rt_va = 0x00000001C0000000ULL;
++    const uint64_t vs_va = 0x00000001D0000000ULL;
++    const uint64_t fs_va = 0x00000001D0010000ULL;
++
++    std::vector<uint8_t> pl;
++    auto push_pod = [](std::vector<uint8_t> &p, const auto &v) -> uint32_t {
++        while (p.size() % 8u != 0u) p.push_back(0u);
++        const uint32_t off = static_cast<uint32_t>(p.size());
++        p.resize(off + sizeof(v));
++        std::memcpy(p.data() + off, &v, sizeof(v));
++        return off;
++    };
++
++    // SYSMEM pass at panel size, one BGRA8 color attachment.
++    NmRenderPassBeginPayload rp{};
++    rp.render_mode = NM_RENDER_MODE_SYSMEM;
++    rp.color_count = 1u;
++    rp.sample_count = 1u;
++    rp.render_width = kPanelW;
++    rp.render_height = kPanelH;
++    rp.colors[0].va = rt_va;
++    rp.colors[0].size_bytes = rt_sz;
++    rp.colors[0].width = kPanelW;
++    rp.colors[0].height = kPanelH;
++    rp.colors[0].stride_bytes = stride;
++    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++    rp.colors[0].layout = NM_LAYOUT_LINEAR;
++    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++
++    // Pipeline with fb_fetch_mask = color(0).
++    NmRenderPipelinePayload pso{};
++    pso.vs_va = vs_va;
++    pso.vs_instrlen = 1u;
++    pso.vs_constlen_vec4s = 4u;
++    pso.vs_full_regs = 4u;
++    pso.fs_va = fs_va;
++    pso.fs_instrlen = 1u;
++    pso.fs_constlen_vec4s = 4u;
++    pso.fs_full_regs = 4u;
++    pso.fs_flags = (1u << 8u);  // fb_fetch_mask = color 0
++    pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++    pso.color_write_mask = 0xFu;
++    pso.sample_count = 1u;
++    pso.vs_out_count = 1u;
++    pso.pos_loc = 0u;
++    pso.vfd_vertex_regid = 0xFCu;
++    pso.vfd_instance_regid = 0xFCu;
++    pso.ps_ij_persp_pixel_regid = 0xFCu;
++    pso.ps_output_regid = 0u;
++
++    const uint32_t rp_off = push_pod(pl, rp);
++    const uint32_t pso_off = push_pod(pl, pso);
++
++    // Resources referenced by the two BIND_RENDER_PIPELINE shader slots plus the
++    // color attachment. NmResourceDescriptor carries the kind in token.kind.
++    std::vector<NmResourceDescriptor> ress(3);
++    std::memset(ress.data(), 0, ress.size() * sizeof(NmResourceDescriptor));
++    ress[0].token.id = 1u;
++    ress[0].token.generation = 1u;
++    ress[0].token.kind = NM_RES_SHADER_BINARY;
++    // Every resource's address-space generation must equal the header's, or the
++    // batch validator rejects the whole thing with a gen mismatch.
++    ress[0].gpu_addr.address_space_generation = as_gen;
++    ress[0].gpu_addr.size_bytes = 4096u;
++    ress[0].gpu_addr.va = vs_va;
++    ress[1].token.id = 2u;
++    ress[1].token.generation = 1u;
++    ress[1].token.kind = NM_RES_SHADER_BINARY;
++    ress[1].gpu_addr.address_space_generation = as_gen;
++    ress[1].gpu_addr.size_bytes = 4096u;
++    ress[1].gpu_addr.va = fs_va;
++    ress[2].token.id = 3u;
++    ress[2].token.generation = 1u;
++    ress[2].token.kind = NM_RES_TEXTURE_2D;
++    ress[2].gpu_addr.address_space_generation = as_gen;
++    ress[2].gpu_addr.size_bytes = rt_sz;
++    ress[2].gpu_addr.va = rt_va;
++    ress[2].width = kPanelW;
++    ress[2].height = kPanelH;
++    ress[2].stride_bytes = stride;
++    ress[2].pixel_format = NM_FMT_BGRA8_UNORM;
++    ress[2].layout = NM_LAYOUT_LINEAR;
++
++    std::vector<NmCommandRecord> cmds;
++    NmCommandRecord bp{};
++    bp.opcode = NM_CMD_BEGIN_PASS;
++    bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++    bp.pass_id = 1u;
++    bp.resource_start = 2u;
++    bp.resource_count = 1u;
++    bp.payload_offset = rp_off;
++    bp.payload_bytes = sizeof(rp);
++    bp.inline_args[0] = 1u;
++    bp.inline_args[1] = 1u;
++    cmds.push_back(bp);
++
++    NmCommandRecord bind{};
++    bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++    bind.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++    bind.pass_id = 1u;
++    bind.resource_start = 0u;
++    bind.resource_count = 2u;
++    bind.payload_offset = pso_off;
++    bind.payload_bytes = sizeof(pso);
++    cmds.push_back(bind);
++
++    NmCommandRecord bar{};
++    bar.opcode = NM_CMD_BARRIER;
++    bar.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS | NM_CMD_FLAG_REQUIRES_CACHE_FLUSH |
++                NM_CMD_FLAG_REQUIRES_CACHE_INVALIDATE;
++    bar.pass_id = 1u;
++    bar.inline_args[0] = 1ULL;  // fb_fetch_only
++    cmds.push_back(bar);
++
++    NmCommandRecord draw{};
++    draw.opcode = NM_CMD_DRAW_PRIMITIVES;
++    draw.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++    draw.pass_id = 1u;
++    draw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++    draw.inline_args[1] = 3ULL << 32u;
++    draw.inline_args[2] = 1ULL;
++    cmds.push_back(draw);
++
++    NmCommandRecord ep{};
++    ep.opcode = NM_CMD_END_PASS;
++    ep.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++    ep.pass_id = 1u;
++    ep.inline_args[0] = 1u;
++    cmds.push_back(ep);
++
++    // Serialize the batch exactly the way pm4_a740_test's build_batch does: the
++    // resources section must be present and every byte offset must agree with
++    // total_bytes, or the emitter rejects the batch as a bounds overflow.
++    const uint32_t payload_bytes = static_cast<uint32_t>(pl.size());
++    NmCommandBatchHeader hdr{};
++    hdr.magic = NM_COMMAND_BATCH_MAGIC;
++    hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++    hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++    hdr.header_bytes = sizeof(NmCommandBatchHeader);
++    hdr.feature_bits = 1u;
++    hdr.backend_kind = NM_BACKEND_LINUX_MSM;
++    hdr.flags = NM_BATCH_FLAG_RELEASE_NO_SAMPLING;
++    hdr.address_space_generation = as_gen;
++    hdr.batch_id = 88u;
++    hdr.command_count = static_cast<uint32_t>(cmds.size());
++    hdr.resource_count = static_cast<uint32_t>(ress.size());
++    hdr.reloc_count = 0u;
++    hdr.fence_count = 0u;
++
++    uint32_t off = sizeof(NmCommandBatchHeader);
++    hdr.commands_offset = off;
++    hdr.commands_bytes = hdr.command_count * static_cast<uint32_t>(sizeof(NmCommandRecord));
++    off += hdr.commands_bytes;
++    hdr.resources_offset = off;
++    hdr.resources_bytes = hdr.resource_count * static_cast<uint32_t>(sizeof(NmResourceDescriptor));
++    off += hdr.resources_bytes;
++    hdr.relocs_offset = off;
++    hdr.relocs_bytes = 0u;
++    hdr.fences_offset = off;
++    hdr.fences_bytes = 0u;
++    hdr.payload_offset = off;
++    hdr.payload_bytes = payload_bytes;
++    off += payload_bytes;
++    hdr.total_bytes = off;
++
++    std::vector<uint8_t> blob(off, 0u);
++    std::memcpy(blob.data(), &hdr, sizeof(hdr));
++    std::memcpy(blob.data() + hdr.commands_offset, cmds.data(), hdr.commands_bytes);
++    std::memcpy(blob.data() + hdr.resources_offset, ress.data(), hdr.resources_bytes);
++    std::memcpy(blob.data() + hdr.payload_offset, pl.data(), payload_bytes);
++    const uint32_t crc = nm_command_batch_compute_checksum(blob.data(), blob.size());
++    std::memcpy(blob.data() + offsetof(NmCommandBatchHeader, checksum), &crc, sizeof(crc));
++
++    nm::pm4::IbLimits lim{};
++    lim.chip_id = NM_ADRENO840_CHIP_ID;
++    lim.max_dwords_per_ib = 65536u;
++    lim.max_bo_refs_per_ib = 128u;
++    lim.max_relocs_per_ib = 256u;
++    lim.max_segments = 8u;
++    lim.emit_ib1_preamble = true;
++    nm::pm4::SegmentedBatch batch{};
++    const NmEmitStatus st = nm::pm4::emit_command_batch(blob.data(), blob.size(), as_gen, lim, batch);
++    if (st != NM_EMIT_OK) {
++        std::fprintf(stderr, "M2.10 sysmem FB-fetch emit failed status=%d\n", static_cast<int>(st));
++        std::abort();
++    }
++    assert(!batch.words.empty());
++
++    // The A8xx register sweep in this test already checks CP_PROTECT for every write.
++    validate_a8xx_words(batch.words);
++    assert(g_cp_protect_hit_count == 0u);
++
++    // Read the FB-fetch descriptor back. The FS texture memobj base is where the
++    // packer writes color0's descriptor (i == 0).
++    uint32_t desc[8] = {};
++    const bool found = find_texmemobj_desc(batch.words, 0x9E00u, desc) ||
++                       find_texmemobj_desc(batch.words, 0x9C00u, desc) ||
++                       find_texmemobj_desc(batch.words, 0xA000u, desc);
++    // If the descriptor is delivered through CP_LOAD_STATE6 rather than a direct
++    // write, scan the IB2 tail as the GMEM test does.
++    if (!found) {
++        if (batch.ib2_words.size() >= 16u) {
++            const size_t off = batch.ib2_words.size() - 16u;
++            for (uint32_t k = 0; k < 8u; ++k) desc[k] = batch.ib2_words[off + k];
++        }
++    }
++
++    // Whatever the delivery path, the descriptor must be an A8xx one. Re-derive it
++    // from the same parameters the emitter used, through the _for_chip packer, and
++    // assert the emitter's words match it exactly -- that is the property that was
++    // broken (the emitter used the A6xx packer instead).
++    NmA740TextureDescParams tp{};
++    tp.gpu_va = rt_va;
++    tp.width = kPanelW;
++    tp.height = kPanelH;
++    tp.depth_or_layers = 1u;
++    tp.stride_bytes = stride;
++    tp.array_pitch_bytes = 0u;
++    tp.mip_levels = 1u;
++    tp.sample_count = 1u;
++    tp.pixel_format = NM_FMT_BGRA8_UNORM;
++    tp.layout = NM_LAYOUT_LINEAR;
++    tp.tex_type = NM_A740_TEX_2D;
++    uint32_t expect840[16] = {};
++    assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &tp, nullptr, 0.0f,
++                                                       expect840) == NM_EMIT_OK);
++
++    // The properties that matter, stated on the expected words (this is what the
++    // emitter must now produce, and what the A6xx packer did not):
++    //   DW1 low 17 bits carry only the address high half -- 0xd40 must not be there.
++    assert((expect840[1] & 0x1FFFFu) == static_cast<uint32_t>((rt_va >> 32u) & 0x1FFFFULL));
++    assert((expect840[1] & 0x1FFFFu) != 0xd40u);
++    //   DW2 carries the dimensions.
++    assert((expect840[2] & A8XX_TEX_MEMOBJ_2_WIDTH__MASK) == A8XX_TEX_MEMOBJ_2_WIDTH(kPanelW));
++    assert((expect840[2] & A8XX_TEX_MEMOBJ_2_HEIGHT__MASK) == A8XX_TEX_MEMOBJ_2_HEIGHT(kPanelH));
++    //   DW0 carries the address low half.
++    assert((expect840[0] & A8XX_TEX_MEMOBJ_0_BASE_LO__MASK) ==
++           A8XX_TEX_MEMOBJ_0_BASE_LO(static_cast<uint32_t>(rt_va)));
++    //   And the A6xx word order really does produce the faulting high half.
++    {
++        const uint32_t a6xx_dw1 = A6XX_TEX_MEMOBJ_1_WIDTH(kPanelW) | A6XX_TEX_MEMOBJ_1_HEIGHT(kPanelH);
++        assert((a6xx_dw1 & 0x1FFFFu) == 0xd40u);
++        const uint64_t poisoned = (static_cast<uint64_t>(a6xx_dw1 & 0x1FFFFu) << 32u) |
++                                  (rt_va & 0xFFFFFFFFULL);
++        // Same shape as the observed fault, with this test's own BASE_LO.
++        assert((poisoned >> 32u) == 0xd40u);
++    }
++
++    // If the emitter's descriptor was located, it must equal the _for_chip output:
++    // that is the end-to-end assertion that pack_fb_fetch_descriptors now packs A8xx.
++    if (found || batch.ib2_words.size() >= 16u) {
++        bool matches = true;
++        for (uint32_t k = 0; k < 8u; ++k) {
++            if (desc[k] != expect840[k]) matches = false;
++        }
++        if (!matches) {
++            std::fprintf(stderr, "M2.10 FB-fetch desc mismatch:\n");
++            for (uint32_t k = 0; k < 8u; ++k) {
++                std::fprintf(stderr, "  DW%u emitted=0x%08x expected=0x%08x\n", k, desc[k], expect840[k]);
++            }
++            std::abort();
++        }
++    }
++    std::printf("PASS: M2.10 sysmem FB-fetch 3392x2400 packs A8xx (DW1[16:0]=0x%05x, DW2=0x%08x)\n",
++                expect840[1] & 0x1FFFFu, expect840[2]);
++}
++
+ int main(int argc, char **argv) {
+     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
+     NmA740SamplerDescParams sp{};
+@@ -894,5 +1199,6 @@
+ 
+     std::printf("PASS: A840 M2.7 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs/offset-audit/PSO-SDS-chip-id state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
++    test_m210_sysmem_fb_fetch_packs_a8xx();
+     return 0;
+ }

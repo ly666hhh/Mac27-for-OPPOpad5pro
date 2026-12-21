@@ -217,6 +217,18 @@ jobs:
           echo "NativeMetal after M1..M2.9:"
           git -C "$NM" diff --stat
 
+      - name: Apply Adreno 840 M2.10 FB-fetch descriptor patch (pure text, on top of M2.9)
+        run: |
+          PATCH12="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0012-a840-fb-fetch-desc-for-chip.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          if grep -q "GIT binary patch" "$PATCH12" || grep -q "^Binary files " "$PATCH12"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH12"
+          git -C "$NM" apply "$PATCH12"
+          echo "NativeMetal after M1..M2.10:"
+          git -C "$NM" diff --stat
+
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
           K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"
