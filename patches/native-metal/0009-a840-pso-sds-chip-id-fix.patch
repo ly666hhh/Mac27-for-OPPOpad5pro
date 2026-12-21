@@ -245,14 +245,14 @@ diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/
      fn nm_pm4_a740_last_error_detail() -> *const core::ffi::c_char;
 +    fn nm_pm4_a740_compile_pso_draw_state_for_chip(
 +        chip_id: u32,
-+        pl: *const NmPm4RenderPipelinePayload,
-+        mrt_ext: *const NmPm4RenderPipelineMrtExtPayload,
-+        link_ext: *const NmPm4RenderPipelineLinkageExtPayload,
-+        ext2: *const NmPm4RenderPipelineExt2Payload,
++        pl: *const native_metal_schema::NmRenderPipelinePayload,
++        mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
++        link_ext: *const native_metal_schema::NmRenderPipelineLinkageExtPayload,
++        ext2: *const native_metal_schema::NmRenderPipelineExt2Payload,
 +        out_words: *mut u32,
 +        out_capacity_words: u32,
 +        out_word_count: *mut u32,
-+    ) -> NmPm4EmitStatus;
++    ) -> i32;
 +
 +    #[allow(dead_code)]
      fn nm_pm4_a740_compile_pso_draw_state(
@@ -264,14 +264,14 @@ diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/
      ) -> i32;
 +    fn nm_pm4_a740_compile_pso_draw_state_binning_for_chip(
 +        chip_id: u32,
-+        pl: *const NmPm4RenderPipelinePayload,
-+        mrt_ext: *const NmPm4RenderPipelineMrtExtPayload,
-+        link_ext: *const NmPm4RenderPipelineLinkageExtPayload,
-+        ext2: *const NmPm4RenderPipelineExt2Payload,
++        pl: *const native_metal_schema::NmRenderPipelinePayload,
++        mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
++        link_ext: *const native_metal_schema::NmRenderPipelineLinkageExtPayload,
++        ext2: *const native_metal_schema::NmRenderPipelineExt2Payload,
 +        out_words: *mut u32,
 +        out_capacity_words: u32,
 +        out_word_count: *mut u32,
-+    ) -> NmPm4EmitStatus;
++    ) -> i32;
 +
 +    #[allow(dead_code)]
      fn nm_pm4_a740_compile_pso_draw_state_binning(
