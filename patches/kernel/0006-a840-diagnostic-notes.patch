@@ -1,0 +1,66 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.11: record why vse=[0,0,0,0,1,0] and attach step=alloc are expected
+
+test30 showed M2.10's framebuffer-fetch fix working: far=0xd404c006880 went
+6 -> 2 -> 0, the Settings window, the glass widget, the notification bar and the
+Dock black block all came back, and the frame rate peaked at 50.2 FPS with
+copy=0, gpres=(off=1735 done=1734 fail=0) and SIGABRT=0.
+
+Two diagnostics in that log looked like defects and are not. Both cost a round
+of investigation, so this patch records the conclusion next to the code. It
+changes comments only, no behaviour.
+
+  vse=[0,0,0,0,1,0]
+
+    vse[4]=1 shows startVsync() created the refresh tick timer. vse[0] and
+    vse[1] stay 0 because armVsync() returns at its !vsyncWanted() guard while
+    no client has registered for vsync messages through selector 72, so the
+    queue at +kLegacyVsyncClients is never populated. That is the intended
+    design here: the render server paces itself with its own display timer at
+    the published refresh interval. sheng, which works, documents the same
+    "sent stays 0" behaviour in its LegacyDisplayProbe.cpp and shows the
+    identical vse pattern. The frame counters agree: gpres advanced to 1735 and
+    peaked at 50.2 FPS with no drops.
+
+  attach step=alloc
+
+    "kext 0" is kOSReturnSuccess, so IOGraphicsFamily did load;
+    allocClassWithName("IODisplay") still returned NULL. That object exists only
+    to publish an EDID and a ContainerID so the touch screen can bind to this
+    display. It is not on the vsync path, and sheng has no equivalent code at
+    all and still works. A missing IODisplay therefore costs the touch-to-display
+    binding, not the refresh tick.
+
+No binary, no firmware, no serial number: one source file, comments only.
+---
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -371,6 +371,13 @@
+ // Swaps the family gave up on after waiting 5 s for them (cancelSwapsAfterTimeout).
+ extern "C" {volatile uint64_t native_legacy_swap_timeouts;}
+ // Display refresh tick (boot-arg vsync=<Hz>, 0 or absent: off). The original family sends the compositor's vsync message (type 5)
++// OPD2511 M2.11: vse[0]=0 and vse[1]=0 together are the normal state on this port, not a
++// fault. vse[4]=1 shows startVsync() created the tick timer; vse[0]/vse[1] stay 0 because
++// armVsync() returns at its !vsyncWanted() guard while no client has registered for vsync
++// messages, and the render server paces itself with its own display timer at the published
++// refresh interval (sheng, which works, documents the same "sent stays 0" behaviour in its
++// LegacyDisplayProbe.cpp and shows the identical vse pattern). Only a client registering
++// through selector 72 populates the queue at +kLegacyVsyncClients and lets the tick run.
+ // through native_legacy_vsync_notify, the unchanged original sender, but only a platform subclass calls it from the panel's vblank and
+ // that subclass is not part of this port: without it the render server never saw a vsync. The GOP scanout has no vblank interrupt, so a
+ // work-loop timer stands in for it while at least one client has vsync notifications enabled. Events: 0 armed, 1 sent, 2 idle (no client),
+@@ -2538,6 +2545,13 @@
+         } else {
+             step="init";                        // IODisplay::init() returned false
+         }
++        // OPD2511 M2.11: step="alloc" with "kext 0" is the combination test30 showed. kext 0 is
++        // kOSReturnSuccess, so IOGraphicsFamily did load; allocClassWithName("IODisplay") still
++        // returned NULL because that class is not registered in this environment. The object
++        // exists only to publish an EDID and a ContainerID so the touch screen can bind to this
++        // display (see the comment above containerID()); it is not on the vsync path at all, and
++        // sheng has no equivalent code and still works. So a missing IODisplay is expected here
++        // and only costs the touch-to-display binding, not the refresh tick.
+         IOLog("NativeLegacyDisplay: display object %s (kext %d)\n",attached?"attached":"not attached",(int)loaded);
+         if(!attached)
+             IOLog("NativeLegacyDisplay: attach step=%s object=%p display=%p edid=%p\n",

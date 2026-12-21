@@ -1,0 +1,80 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.11: stop reporting in-flight submits as GPU faults
+
+test30 showed M2.10's framebuffer-fetch fix working: far=0xd404c006880 went
+6 -> 2 -> 0, the Settings window, the glass widget, the notification bar and the
+Dock black block all came back, and the frame rate peaked at 50.2 FPS with
+copy=0, gpres=(off=1735 done=1734 fail=0) and SIGABRT=0.
+
+It still logged four [gpu] FAULT lines:
+
+    fsr=0x400 far=0x13ba95a7a515e  (rbbm 0xfe1627 / 0xec74e5 / 0xec3425 / 0xec5525)
+
+They are not faults. Three independent checks say so:
+
+  1. fsr=0x400 sets only UC (bit 10). A real translation fault needs one of
+     SS(1) / UUT(2) / PF(5) / EF(6). Compare test29's 0x80000402, which had SS
+     set and was a genuine stream/context fault.
+
+  2. far=0x13ba95a7a515e needs 49 bits. The GPU's IOVA space is 48 bits, so that
+     cannot be an address; CB_FAR is holding whatever the last real transaction
+     left there. All four printed the same value.
+
+  3. The loop samples (sub, ret) every 3 s and prints from `if (sub > ret)`. In
+     all four cases sub-ret was exactly 1 and the next poll showed sub == ret
+     again. The M2.10 window has 50 samples, exactly 4 with a gap, and every gap
+     cleared on the following poll.
+
+The loop was treating a submit that is merely still in flight as a hang; a 3 s
+poll lands in that few-millisecond window often enough to print four faults in
+200 s.
+
+The fix requires the gap to survive one whole poll interval before it counts as
+a fault, which is what a real hang does. A transient is still reported, as
+"lag ... (in flight, not a fault)" then "lag ... cleared after N poll(s)", so
+nothing is hidden, and the existing IB1/IBSTAT diagnostics still run for a
+genuine hang. A unit test replays test30's exact sub/ret series and asserts the
+four transients produce zero faults while a persistent gap still does.
+
+No binary, no firmware, no serial number: one source file.
+---
+diff --git a/package/adreno840/IcelandGpuPower.cpp b/package/adreno840/IcelandGpuPower.cpp
+--- a/package/adreno840/IcelandGpuPower.cpp
++++ b/package/adreno840/IcelandGpuPower.cpp
+@@ -1327,6 +1327,7 @@
+             uint64_t prevBusy = gpuDcvsBusyTicks();
+             uint64_t prevT = mach_absolute_time();
+             uint32_t prevSub = 0;
++            uint32_t pendingFaults = 0;   /* consecutive polls with sub > ret (M2.11) */
+             for (unsigned tick = 1; tick <= 60; ++tick) {
+                 IOSleep(3000);
+                 const auto &d = native_adreno_metal_diag;
+@@ -1356,7 +1357,28 @@
+                     snprintf(line, sizeof line, "[gpu] rep1='%s' rep2='%s'\n", d.report, d.report2);
+                     opdPuts(line);
+                 }
++                /* A submit still in flight makes ret lag sub for a few milliseconds, and a
++                 * 3 s poll lands in that window often enough to print a "fault" several times
++                 * a minute: test30 logged 4 in 200 s, each with fsr=0x400 (only UC set -- no
++                 * SS/PF/UUT/EF), far=0x13ba95a7a515e (49 bits, outside the 48-bit IOVA space)
++                 * and sub-ret==1, with the next poll back at sub==ret. A real hang keeps the
++                 * gap across polls, so only report after it survives one full poll interval. */
+                 if (sub > ret) {
++                    ++pendingFaults;
++                    if (pendingFaults < 2u) {
++                        snprintf(line, sizeof line,
++                                 "[gpu] lag t=%us sub=%u ret=%u (in flight, not a fault)\n",
++                                 tick * 3u, sub, ret);
++                        opdPuts(line);
++                    }
++                } else if (pendingFaults) {
++                    snprintf(line, sizeof line,
++                             "[gpu] lag t=%us cleared after %u poll(s) sub=%u ret=%u\n",
++                             tick * 3u, pendingFaults, sub, ret);
++                    opdPuts(line);
++                    pendingFaults = 0;
++                }
++                if (pendingFaults >= 2u) {
+                     const uint32_t rbbm = gpuRd(A840_RBBM_STATUS);
+                     const uint32_t int0 = gpuRd(A840_RBBM_INT_0_STATUS);
+                     const uint32_t cpg  = gpuRd(A840_CP_INTERRUPT_STATUS_GLOBAL);

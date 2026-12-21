@@ -240,6 +240,17 @@ jobs:
           echo "UniXNU-iceland after M2.8:"
           git -C ws/UniXNU-iceland diff --stat
 
+      - name: Apply Adreno 840 M2.11 GPU fault gate (pure text, on top of M2.8)
+        run: |
+          K5="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0005-a840-fault-gate.patch"
+          if grep -q "GIT binary patch" "$K5" || grep -q "^Binary files " "$K5"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU-iceland apply --check "$K5"
+          git -C ws/UniXNU-iceland apply "$K5"
+          echo "UniXNU-iceland after M2.11:"
+          git -C ws/UniXNU-iceland diff --stat
+
       - name: Apply Adreno 840 M2.9 IODisplay attach-step diagnostic (pure text, GopFramebuffer submodule)
         run: |
           K4="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0004-a840-iodisplay-attach-step.patch"
@@ -249,6 +260,17 @@ jobs:
           git -C ws/UniXNU/drivers/GopFramebuffer apply --check "$K4"
           git -C ws/UniXNU/drivers/GopFramebuffer apply "$K4"
           echo "GopFramebuffer after M2.9:"
+          git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
+
+      - name: Apply Adreno 840 M2.11 diagnostic notes (pure text, comments only, GopFramebuffer submodule)
+        run: |
+          K6="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0006-a840-diagnostic-notes.patch"
+          if grep -q "GIT binary patch" "$K6" || grep -q "^Binary files " "$K6"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU/drivers/GopFramebuffer apply --check "$K6"
+          git -C ws/UniXNU/drivers/GopFramebuffer apply "$K6"
+          echo "GopFramebuffer after M2.11:"
           git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
 
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
