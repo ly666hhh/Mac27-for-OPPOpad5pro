@@ -56,7 +56,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +        if(iceWanted) {
 +            uint32_t w=0u,h=0u;getDisplayDimensions(&w,&h);
 +            PE_Video video={};
-+            const uint32_t stride=PE_current_console(&video)?uint32_t(video.v_rowBytes):0u;
++            const uint32_t stride=PE_current_console(&video)==0?uint32_t(video.v_rowBytes):0u;
 +            if(!w || !h || !stride || !iceland_dpu_direct_start(bootMapping->getPhysicalAddress(),w,h,stride)) {
 +                // REFUSED: the icedpu: line names the reason; the GOP framebuffer and its paths stay the scanout.
 +                iceDirect=false;return;
