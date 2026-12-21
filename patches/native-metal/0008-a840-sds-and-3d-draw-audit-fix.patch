@@ -1,0 +1,225 @@
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 8918d4ae65663fe3745aad7516dc489f28d44d11..d780e9be85fb071b3c61be36e2a87611d512071c 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1790,7 +1790,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         // tu7_emit_tile_render_begin_regs (tu_cmd_buffer.cc:1562-1566): ALL targets in GMEM!
+         const auto buf_cntl = RB_BUFFER_CNTL(A7XX, .dword = 0u);
+         const auto clear_tgt = RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_GMEM);
+-        const auto gras_fov = GRAS_BIN_FOVEAT(A7XX, .dword = 0u);
++        // OPD2511 M2.6: GRAS_BIN_FOVEAT moved 0x8008 (A7XX) -> 0x8206 (A8XX).
++        const auto gras_fov = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_BIN_FOVEAT, .dword = 0u);
+         const auto rb_fov = RB_BIN_FOVEAT(A7XX, .dword = 0u);
+         st = writer.emit_a750_vpc_attr_buf(true, concurrent_bin);
+         if (st != NM_EMIT_OK) return st;
+@@ -1826,16 +1827,25 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         .sequenced_thread_distribution = DIST_SCREEN_COORD,
+         .ccusinglecachelinesize = 2,
+     );
+-    const auto gras_ras_msaa = GRAS_SC_RAS_MSAA_CNTL(A7XX, .samples = hw_samples);
+-    const auto gras_dst_msaa = GRAS_SC_DEST_MSAA_CNTL(A7XX, .samples = hw_samples, .msaa_disable = msaa_disable);
++    // OPD2511 M2.6: GRAS_SC_RAS_MSAA_CNTL moved 0x80a2 (A7XX) -> 0x8232 (A8XX).
++    const auto gras_ras_msaa = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_RAS_MSAA_CNTL, .samples = hw_samples);
++    // OPD2511 M2.6: GRAS_SC_DEST_MSAA_CNTL moved 0x80a3 (A7XX) -> 0x8233 (A8XX).
++    const auto gras_dst_msaa = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_DEST_MSAA_CNTL, .samples = hw_samples, .msaa_disable = msaa_disable);
+     const auto rb_ras_msaa = A6XX_RB_RAS_MSAA_CNTL(.samples = hw_samples);
+     const auto rb_dst_msaa = A6XX_RB_DEST_MSAA_CNTL(.samples = hw_samples, .msaa_disable = msaa_disable);
+     const auto tpl_ras_msaa = A6XX_TPL1_RAS_MSAA_CNTL(.samples = hw_samples);
+     const auto tpl_dst_msaa = A6XX_TPL1_DEST_MSAA_CNTL(.samples = hw_samples, .msaa_disable = msaa_disable);
+     // Standard hardware MSAA sample positions + pixel-rate shading (Mesa tu_pipeline.cc:3055).
+-    const auto gras_spos = GRAS_SC_MSAA_SAMPLE_POS_CNTL(A7XX, .location_enable = false);
++    // OPD2511 M2.6: GRAS_SC_MSAA_SAMPLE_POS_CNTL moved 0x80a4 (A7XX) -> 0x8237 (A8XX).
++    const auto gras_spos = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_MSAA_SAMPLE_POS_CNTL, .location_enable = false);
+     const auto rb_spos = A6XX_RB_MSAA_SAMPLE_POS_CNTL(.location_enable = false);
+-    const auto tpl_spos = TPL1_MSAA_SAMPLE_POS_CNTL(A7XX, .location_enable = false);
++    // OPD2511 M2.6: TPL1_MSAA_SAMPLE_POS_CNTL (0xb304) is A6XX-A7XX only. On A8XX 0xb304 is
++    // TPL1_BIN_SIZE, so writing the sample-position pattern there corrupts bin sizing. A8XX
++    // carries sample-position control in GRAS_SC_MSAA_SAMPLE_POS_CNTL (0x8237) instead, which
++    // is programmed above; on A8XX emit nothing here.
++    const auto tpl_spos = writer.is_a8xx()
++        ? fd_reg_pair{}
++        : TPL1_MSAA_SAMPLE_POS_CNTL(A7XX, .location_enable = false);
+     const auto rb_sfreq = A6XX_RB_PS_SAMPLEFREQ_CNTL(.per_samp_mode = false);
+     const auto gras_sfreq = A6XX_GRAS_LRZ_PS_SAMPLEFREQ_CNTL(.per_samp_mode = false);
+     const auto rb_mrt_cntl = A6XX_RB_PS_MRT_CNTL(.mrt = rp.color_count);
+@@ -1855,7 +1865,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     const bool gmem_s8_only = rp.has_depth_stencil && (rp.depth_stencil.pixel_format == NM_FMT_STENCIL8);
+     const auto gmem_init_z_mode = gmem_s8_only ? A6XX_LATE_Z : A6XX_EARLY_Z;
+     const auto rb_z_plane = A6XX_RB_DEPTH_PLANE_CNTL(.z_mode = gmem_init_z_mode);
+-    const auto gras_z_plane = GRAS_SU_DEPTH_PLANE_CNTL(A7XX, .z_mode = gmem_init_z_mode);
++    // OPD2511 M2.6: GRAS_SU_DEPTH_PLANE_CNTL moved 0x8094 (A7XX) -> 0x8089 (A8XX).
++    const auto gras_z_plane = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_PLANE_CNTL, .z_mode = gmem_init_z_mode);
+     // Reset complete Metal default dynamic render-encoder state once at pass begin (covers Tile 0
+     // against any prior pass in the IB; subsequent tiles k >= 1 reset only categories mutated by the pass).
+     st = emit_metal_default_dynamic_state(writer, rp.render_width, rp.render_height, NM_DYN_RESET_ALL);
+@@ -1863,7 +1874,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     const auto rb_dither = A6XX_RB_DITHER_CNTL(.dword = 0u);
+     const auto sp_dither = SP_DITHER_CNTL(A7XX, .dword = 0u);
+     const uint32_t arr_sz = (rp.reserved > 1u) ? std::min<uint32_t>(rp.reserved - 1u, 2047u) : 0u;
+-    const auto array_sz = GRAS_CL_ARRAY_SIZE(A7XX, .gras_cl_array_size = arr_sz);
++    // OPD2511 M2.6: GRAS_CL_ARRAY_SIZE moved 0x8004 (A7XX) -> 0x8204 (A8XX).
++    const auto array_sz = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_CL_ARRAY_SIZE, .gras_cl_array_size = arr_sz);
+ 
+     // Emit PKT4-only renderpass control registers via PKT4 (matching golden A740 Turnip 100%).
+     const struct fd_reg_pair rp_pkt4[] = {
+@@ -1886,7 +1898,12 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     // Emit strictly CRB-proven MSAA/dither/MRT-buffer regs via CP_CONTEXT_REG_BUNCH (stack buffer, zero heap alloc).
+     std::pair<uint32_t, uint32_t> bunch[100];
+     size_t bunch_n = 0;
+-    auto push_bunch = [&](uint32_t reg, uint32_t val) { bunch[bunch_n++] = {reg, val}; };
++    // OPD2511 M2.6: reg == 0 marks a register this chip must not write (e.g. A8XX has no
++    // TPL1_MSAA_SAMPLE_POS_CNTL; 0xb304 is TPL1_BIN_SIZE there). Skip instead of emitting 0.
++    auto push_bunch = [&](uint32_t reg, uint32_t val) {
++        if (reg == 0u) return;
++        bunch[bunch_n++] = {reg, val};
++    };
+     push_bunch(gras_ras_msaa.reg, static_cast<uint32_t>(gras_ras_msaa.value));
+     push_bunch(gras_dst_msaa.reg, static_cast<uint32_t>(gras_dst_msaa.value));
+     push_bunch(rb_ras_msaa.reg, static_cast<uint32_t>(rb_ras_msaa.value));
+@@ -1955,7 +1972,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             push_bunch(cflag_pitch.reg, static_cast<uint32_t>(cflag_pitch.value));
+         } else {
+             // Explicitly clear unused/sparse MRTs & color UBWC flag regs (tu6_emit_mrt:892-918, #225.2).
+-            const auto info = RB_MRT_BUF_INFO(A7XX, i, .dword = 0u);
++            const auto info = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_MRT_BUF_INFO, i, .dword = 0u);
+             const auto gmem = A6XX_RB_MRT_BASE_GMEM(i, .dword = 0u);
+             const auto sp_mrt = A6XX_SP_PS_MRT_REG(i, .dword = 0u);
+             const auto cflag_addr = pack_A6XX_RB_COLOR_FLAG_BUFFER_ADDR(i, {.qword = 0u});
+@@ -1968,7 +1985,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             push_bunch(cflag_pitch.reg, 0u);
+         }
+     }
+-    const auto lrz_mrt0 = GRAS_LRZ_MRT_BUFFER_INFO_0(A7XX, .color_format = mrt0_hw_fmt);
++    // OPD2511 M2.6: GRAS_LRZ_MRT_BUFFER_INFO_0 moved 0x8102 (A7XX) -> 0x8103 (A8XX).
++    const auto lrz_mrt0 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_LRZ_MRT_BUFFER_INFO_0, .color_format = mrt0_hw_fmt);
+     push_bunch(lrz_mrt0.reg, static_cast<uint32_t>(lrz_mrt0.value));
+ 
+     st = writer.emit_context_reg_bunch(bunch, bunch_n);
+@@ -2011,7 +2029,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+ 
+             const auto dinfo = RB_DEPTH_BUFFER_INFO(
+                 A7XX, .depth_format = DEPTH6_32, .tilemode = TILE6_3, .losslesscompen = false);
+-            const auto gras_dinfo = GRAS_SU_DEPTH_BUFFER_INFO(A7XX, .depth_format = DEPTH6_32);
++            // OPD2511 M2.6: GRAS_SU_DEPTH_BUFFER_INFO moved 0x8098 (A7XX) -> 0x808d (A8XX).
++            const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = DEPTH6_32);
+             const auto dpitch = A6XX_RB_DEPTH_BUFFER_PITCH(.rb_depth_buffer_pitch = st_pitch_val);
+             const auto dapitch = A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH(.rb_depth_buffer_array_pitch = st_apitch_val);
+             const auto dbase = pack_A6XX_RB_DEPTH_BUFFER_BASE({.qword = st_va});
+@@ -2057,7 +2076,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         const uint64_t pixel_va = is_ubwc ? ds_ubwc_pva : ds.va;
+         const auto dinfo = RB_DEPTH_BUFFER_INFO(
+             A7XX, .depth_format = dfmt, .tilemode = dtile, .losslesscompen = is_ubwc);
+-        const auto gras_dinfo = GRAS_SU_DEPTH_BUFFER_INFO(A7XX, .depth_format = dfmt);
++        const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = dfmt);
+         const auto dpitch = A6XX_RB_DEPTH_BUFFER_PITCH(.rb_depth_buffer_pitch = ds.stride_bytes);
+         const uint32_t darr = is_ubwc
+             ? ubwc.pixel_layer_size
+@@ -2184,7 +2203,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         }
+     } else {
+         const auto dinfo = RB_DEPTH_BUFFER_INFO(A7XX, .depth_format = DEPTH6_NONE, .tilemode = TILE6_LINEAR);
+-        const auto gras_dinfo = GRAS_SU_DEPTH_BUFFER_INFO(A7XX, .depth_format = DEPTH6_NONE);
++        const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = DEPTH6_NONE);
+         const auto dgmem = A6XX_RB_DEPTH_GMEM_BASE(.dword = 0u);
+         const auto dflag_base = pack_A6XX_RB_DEPTH_FLAG_BUFFER_BASE({.qword = 0u});
+         st = writer.emit_reg32(dinfo);
+@@ -2378,7 +2397,7 @@ NmEmitStatus emit_gmem_binning_pass_begin(IbWriter &writer,
+     if (st != NM_EMIT_OK) return st;
+ 
+     // 2. Configure BINNING_PASS bin size & full-framebuffer scissor (Mesa fd6_gmem.cc:1013-1035,1254-1261).
+-    st = writer.emit_reg32(VPC_SO_OVERRIDE(A7XX, .disable = false));
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), VPC_SO_OVERRIDE, .disable = false));
+     if (st != NM_EMIT_OK) return st;
+ 
+     // OPD2511 M2.4: A8XX RB_CNTL/GRAS_SC_BIN_CNTL use a8xx_bin_cntl (a6xx.xml:1800-1812):
+@@ -2584,7 +2603,7 @@ NmEmitStatus emit_gmem_binning_pass_end(IbWriter &writer, uint64_t vsc_bo_va,
+             // Finish BV pass (INC_BV_COUNT + RM7_BIN_VISIBILITY_END), switch to BR, wait for BV,
+             // program BR's VSC pseudo-regs to this pass's VSC slot, load VSC state into BR scratch
+             // memory, and invalidate BR's LRZ cache if BV populated LRZ!
+-            st = writer.emit_reg32(VPC_SO_OVERRIDE(A7XX, .disable = true));
++            st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), VPC_SO_OVERRIDE, .disable = true));
+             if (st != NM_EMIT_OK) return st;
+             const uint32_t inc_bv =
+                 static_cast<uint32_t>(CP_EVENT_WRITE7_0(
+@@ -2627,7 +2646,7 @@ NmEmitStatus emit_gmem_binning_pass_end(IbWriter &writer, uint64_t vsc_bo_va,
+ 
+     // Non-concurrent BR binning (CONCURRENT_BIN_DISABLE): do NOT emit BV-only RM7_BIN_VISIBILITY_END
+     // (Mesa tu_cmd_buffer.cc:3672 notes RM7_BIN_VISIBILITY_END is BV-only).
+-    return writer.emit_reg32(VPC_SO_OVERRIDE(A7XX, .disable = true));
++    return writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), VPC_SO_OVERRIDE, .disable = true));
+ }
+ 
+ NmEmitStatus emit_gmem_concurrent_br_done(IbWriter &writer) {
+@@ -3613,7 +3632,7 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_LOCAL, &skip_off, 1);
+     if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(VPC_SO_OVERRIDE(A7XX, .disable = false));
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), VPC_SO_OVERRIDE, .disable = false));
+     if (st != NM_EMIT_OK) return st;
+ 
+     // 3. Restore canonical SYSMEM bin/window/CCU state so any subsequent Sysmem pass or A2D blit
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index f05bc38a996656d12f13ccaa02af436175726c77..764ddd3978a3fd24fbe060a9c77bfc0e7adc92eb 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -652,7 +652,58 @@ int main(int argc, char **argv) {
+         }
+     }
+ 
+-    std::printf("PASS: A840 M2.5 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
++    // ---------- OPD2511 M2.6: A8XX offset-move / invalid-register audit ----------
++    // The pinned a6xx.xml shows 221 registers change offset on A8XX and 261 offsets are
++    // shared with a DIFFERENT A6XX/A7XX register. A pack call that keeps the A7XX variant
++    // therefore writes the wrong register on Adreno 840 - silently, with no fault and no
++    // CP_PROTECT hit. These assertions pin the A8XX offsets of every register M2.6 fixed.
++    {
++        // VPC block shifts down by one register on A8XX.
++        assert(VPC_SO_OVERRIDE(A8XX, .disable = true).reg == 0x00009305u);
++        assert(VPC_SO_OVERRIDE(A7XX, .disable = true).reg == 0x00009306u);
++        assert(VPC_SO_OVERRIDE(A8XX, .disable = true).reg != VPC_SO_OVERRIDE(A7XX, .disable = true).reg);
++        // 0x9306 is VPC_PS_RAST_CNTL on A8XX: writing streamout-disable there clobbers it.
++        assert(VPC_PS_RAST_CNTL(A8XX, .dword = 0u).reg == 0x00009306u);
++        assert(VPC_SO_CNTL(A8XX, .dword = 0u).reg == 0x00009304u);
++        // GRAS block: the whole SU/SC group moved on A8XX.
++        assert(GRAS_BIN_FOVEAT(A8XX, .dword = 0u).reg == 0x00008206u);
++        assert(GRAS_BIN_FOVEAT(A7XX, .dword = 0u).reg == 0x00008008u);
++        assert(GRAS_SC_RAS_MSAA_CNTL(A8XX, .samples = MSAA_ONE).reg == 0x00008232u);
++        assert(GRAS_SC_DEST_MSAA_CNTL(A8XX, .samples = MSAA_ONE, .msaa_disable = true).reg == 0x00008233u);
++        assert(GRAS_SC_MSAA_SAMPLE_POS_CNTL(A8XX, .location_enable = false).reg == 0x00008237u);
++        assert(GRAS_SU_DEPTH_PLANE_CNTL(A8XX, .z_mode = A6XX_EARLY_Z).reg == 0x00008089u);
++        assert(GRAS_CL_ARRAY_SIZE(A8XX, .gras_cl_array_size = 0u).reg == 0x00008204u);
++        assert(GRAS_SU_DEPTH_BUFFER_INFO(A8XX, .depth_format = DEPTH6_32).reg == 0x0000808du);
++        assert(GRAS_LRZ_MRT_BUFFER_INFO_0(A8XX, .dword = 0u).reg == 0x00008103u);
++        // 0x8102 is NOT invalid on A8XX - it is GRAS_LRZ_PS_INPUT_CNTL there, so it may
++        // legitimately appear; only the A7XX *meaning* is gone.
++        assert(GRAS_LRZ_PS_INPUT_CNTL(A8XX, .dword = 0u).reg == 0x00008102u);
++        // TPL1_MSAA_SAMPLE_POS_CNTL does not exist on A8XX: 0xb304 is TPL1_BIN_SIZE there.
++        assert(TPL1_BIN_SIZE(A8XX, .binw = 0u, .binh = 0u).reg == 0x0000b304u);
++    }
++    // The A8XX 3D stream must not carry the A7XX-only offsets that M2.6 fixed.
++    {
++        static const uint32_t kForbidden[] = {
++            0x8008u,  // GRAS_BIN_FOVEAT (A7XX) - A8XX uses 0x8206
++            0x80a2u,  // GRAS_SC_RAS_MSAA_CNTL (A7XX) - A8XX uses 0x8232
++            0x80a3u,  // GRAS_SC_DEST_MSAA_CNTL (A7XX) - A8XX uses 0x8233
++            0x80a4u,  // GRAS_SC_MSAA_SAMPLE_POS_CNTL (A7XX) - A8XX uses 0x8237
++            0x8094u,  // GRAS_SU_DEPTH_PLANE_CNTL (A7XX) - A8XX uses 0x8089
++            0x8004u,  // GRAS_CL_ARRAY_SIZE (A7XX) - A8XX uses 0x8204
++            0x8098u,  // GRAS_SU_DEPTH_BUFFER_INFO (A7XX) - A8XX uses 0x808d
++            0x8e07u,  // RB_CCU_CNTL - CP_PROTECTed on A8XX
++        };
++        for (uint32_t reg : kForbidden) {
++            uint32_t v = 0u;
++            if (last_reg_value_m22(seg.words, reg, &v)) {
++                std::fprintf(stderr,
++                             "A840 M2.6: A8XX stream wrote A7XX-only offset 0x%05x=0x%x\n", reg, v);
++                assert(false);
++            }
++        }
++    }
++
++    std::printf("PASS: A840 M2.6 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs/offset-audit state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     return 0;
+ }
