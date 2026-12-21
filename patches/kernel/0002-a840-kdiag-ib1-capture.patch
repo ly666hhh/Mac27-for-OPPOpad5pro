@@ -1,0 +1,58 @@
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 1b7508d3c2b6e4ac9433371cb86d8f2db07f147d..e1a2d2f49c2fc7b9e9b30a37b64c4896ed9f1535 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -50,6 +50,44 @@ extern "C" {volatile uint32_t native_adreno_stall_capture_status;}
+  * The last 4: the map handle that was next when the stalled job was submitted, then the handles of the mappings under the BR IB1, the BV IB1
+  * and the BV IB2 (0: unmapped). A handle at or above the first was mapped after the submission: its memory was freed and reused under the GPU. */
+ extern "C" {volatile uint32_t native_adreno_stall[2+NativeAdrenoRingStallWords];volatile uint32_t native_adreno_stall_mem[4+3*17+4];}
++/* OPD2511 K-DIAG: the four most recent submitted IB1s, captured while their VM mappings are
++ * still live. A hang only keeps the CPU mapping valid until the job is released, so the words
++ * are copied here at submit time instead of being read back during recovery.
++ * [n][0]=IOVA low, [1]=IOVA high, [2]=word count, [3]=first-words copied, [4]=last-words copied,
++ * [5]=sequence, [6..]=first 256 words then last 64 words. */
++enum : uint32_t {
++    KDiagHeadWords = 256u,
++    KDiagTailWords = 64u,
++    KDiagSlotWords = 6u + KDiagHeadWords + KDiagTailWords,
++    KDiagSlots = 4u,
++};
++extern "C" {volatile uint32_t native_adreno_kdiag_ib1[KDiagSlots][KDiagSlotWords];}
++extern "C" {volatile uint32_t native_adreno_kdiag_ib1_seq;}
++static void kdiagCaptureIb1(const NativeAdrenoVm *vm,uint64_t iova,uint32_t dwords)
++{
++    const uint32_t slot=native_adreno_kdiag_ib1_seq%KDiagSlots;
++    volatile uint32_t *dst=native_adreno_kdiag_ib1[slot];
++    for(uint32_t i=0;i<KDiagSlotWords;++i)dst[i]=0;
++    dst[0]=(uint32_t)iova;dst[1]=(uint32_t)(iova>>32);dst[2]=dwords;
++    uint32_t head=dwords<KDiagHeadWords?dwords:KDiagHeadWords;
++    uint32_t tail=0;
++    if(dwords>head) {
++        tail=dwords-head;
++        if(tail>KDiagTailWords)tail=KDiagTailWords;
++    }
++    uint32_t copied=0;
++    if(head && vm && !vm->peekWordsUncached(iova,const_cast<uint32_t *>(&dst[6]),head))copied=head;
++    dst[3]=copied;
++    uint32_t tail_copied=0;
++    if(tail) {
++        const uint64_t tail_iova=iova+4ull*(dwords-tail);
++        volatile uint32_t *tdst=&dst[6+KDiagHeadWords];
++        if(!vm->peekWordsUncached(tail_iova,const_cast<uint32_t *>(tdst),tail))tail_copied=tail;
++    }
++    dst[4]=tail_copied;
++    __atomic_store_n(&native_adreno_kdiag_ib1_seq,native_adreno_kdiag_ib1_seq+1u,__ATOMIC_RELEASE);
++    dst[5]=native_adreno_kdiag_ib1_seq;
++}
+ /* Which ring that snapshot is about, taken with it. The registers of native_adreno_stall are those of the ring the CP runs, and the
+  * fence it names is the one after the waited ring's last written fence, which with two rings can be a fence of the other ring or one
+  * already retired: [0] the fence the snapshot names, [1] the fence the timed-out wait was for, [2] that fence's ring (0 high, 1 low),
+@@ -1003,6 +1041,8 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
+         words[word_count++]=(uint32_t)buffer.iova;
+         words[word_count++]=(uint32_t)(buffer.iova>>32);
+         words[word_count++]=(uint32_t)(buffer.bytes/4);
++        /* OPD2511 K-DIAG: keep the first submitted IB1 of this call for the FAULT dump. */
++        if(i==0)kdiagCaptureIb1(vm_,buffer.iova,(uint32_t)(buffer.bytes/4));
+         ib_bytes+=buffer.bytes;
+         bool known=false;
+         for(size_t j=0;j<handle_count;++j)if(handles[j]==buffer.handle) {known=true;break;}

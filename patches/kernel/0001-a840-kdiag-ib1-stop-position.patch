@@ -1,0 +1,130 @@
+diff --git a/package/adreno840/IcelandA840HwInit.h b/package/adreno840/IcelandA840HwInit.h
+index 4b87fecf2553d238d35e5d6044cc2ceffc6ba8b4..30ae49a7a474b69db2cb22c2ad2776b294976a06 100644
+--- a/package/adreno840/IcelandA840HwInit.h
++++ b/package/adreno840/IcelandA840HwInit.h
+@@ -58,6 +58,18 @@
+ #define A840_CP_HW_FAULT_STATUS_PIPE 0x008b3
+ #define A840_CP_SQE_STATUS_PIPE 0x008bb
+ #define A840_CP_PROTECT_STATUS_PIPE 0x0084f
++/* OPD2511 K-DIAG: A8XX CP pipe/global registers for the IB1 stop-position diagnostic.
++ * Offsets verified against pinned Mesa a6xx.xml A8XX- variants: on A8XX the indirect-buffer
++ * block moved from 0x0928.. to 0x0900.., and 0x0908/0x0909 are CP_IB3_BASE, NOT CP_SQE_STAT. */
++#define A840_CP_IB1_BASE 0x00900
++#define A840_CP_IB1_REM_SIZE 0x00902
++#define A840_CP_IB1_INIT_SIZE 0x00903
++#define A840_CP_IB2_BASE 0x00904
++#define A840_CP_IB2_REM_SIZE 0x00906
++#define A840_CP_IB2_INIT_SIZE 0x00907
++#define A840_CP_ROQ_IB1_STATUS 0x00921
++#define A840_RBBM_STATUS3 0x00213
++#define A840_CP_STATUS_1 0x00825
+ #define A840_CP_ALWAYS_ON_COUNTER 0x008e7
+ #define A840_CP_PROTECT_GLOBAL(i) (0x00850 + (i) * 1)
+ #define A840_CP_PROTECT_PIPE(i) (0x008a0 + (i) * 1)
+diff --git a/package/adreno840/IcelandGpuPower.cpp b/package/adreno840/IcelandGpuPower.cpp
+index c05838515aa4bd17679a812aaa93d16b14058902..191558b7bc8ee1062bc84d91bdc8d01c07483fda 100644
+--- a/package/adreno840/IcelandGpuPower.cpp
++++ b/package/adreno840/IcelandGpuPower.cpp
+@@ -96,6 +96,12 @@ extern volatile uint32_t native_adreno_table_switches[8];
+ extern volatile uint32_t native_adreno_cp_aperture[4];
+ }
+ 
++/* OPD2511 K-DIAG: IB1 capture published by NativeAdrenoSubmit.cpp. Declared at file scope with
++ * C linkage so the definition in another translation unit binds to it (an `extern` inside the
++ * anonymous namespace below would get internal linkage and fail -Wundefined-internal). */
++extern "C" volatile uint32_t native_adreno_kdiag_ib1_seq;
++extern "C" volatile uint32_t native_adreno_kdiag_ib1[4][326];
++
+ namespace {
+ struct Window { uint64_t phys, length; IOMemoryMap *map; uintptr_t va; };
+ 
+@@ -1369,6 +1375,89 @@ void gpuThread(void *argument, wait_result_t) {
+                              "[gpu] FAULT rbbm=0x%x int0=0x%x cpg=0x%x cpp=0x%x hwf=0x%x prot=0x%x sqe=0x%x rw=%x/%x fsr=0x%x far=0x%x%08x\n",
+                              rbbm, int0, cpg, cpp, hwf, prot, sqe, rptr, wptr, fsr, farHi, farLo);
+                     opdPuts(line);
++                    /* OPD2511 K-DIAG: one-shot IB1 stop-position dump.
++                     * The capture lives in NativeAdrenoSubmit.cpp (taken at submit time, while the
++                     * VM mapping is still live); this file only reads the published copy. */
++                    static bool kdiag_dumped = false;
++                    if (!kdiag_dumped) {
++                        kdiag_dumped = true;
++                        uint32_t ib1Lo = 0, ib1Hi = 0, ib1Rem = 0, ib1Init = 0;
++                        uint32_t ib2Lo = 0, ib2Hi = 0, ib2Rem = 0, ib2Init = 0;
++                        uint32_t st3 = 0, cpst1 = 0, roq = 0;
++                        st3 = gpuRd(A840_RBBM_STATUS3);
++                        aperture(A840_PIPE_BR);
++                        ib1Lo = gpuRd(A840_CP_IB1_BASE);
++                        ib1Hi = gpuRd(A840_CP_IB1_BASE + 1);
++                        ib1Rem = gpuRd(A840_CP_IB1_REM_SIZE);
++                        ib1Init = gpuRd(A840_CP_IB1_INIT_SIZE);
++                        ib2Lo = gpuRd(A840_CP_IB2_BASE);
++                        ib2Hi = gpuRd(A840_CP_IB2_BASE + 1);
++                        ib2Rem = gpuRd(A840_CP_IB2_REM_SIZE);
++                        ib2Init = gpuRd(A840_CP_IB2_INIT_SIZE);
++                        cpst1 = gpuRd(A840_CP_STATUS_1);
++                        roq = gpuRd(A840_CP_ROQ_IB1_STATUS);
++                        aperture(A840_PIPE_NONE);
++                        const uint64_t ib1 = ((uint64_t)ib1Hi << 32) | ib1Lo;
++                        const uint64_t ib2 = ((uint64_t)ib2Hi << 32) | ib2Lo;
++                        /* The submitted IB1 this hang most likely belongs to: match by IOVA,
++                         * else fall back to the newest captured slot. */
++                        const uint32_t seq = native_adreno_kdiag_ib1_seq;
++                        const uint32_t slot = seq ? ((seq - 1u) % 4u) : 0u;
++                        uint32_t picked = slot;
++                        for (uint32_t s = 0; s < 4u && seq; ++s) {
++                            const uint32_t idx = (seq - 1u - s) % 4u;
++                            const uint64_t cand = ((uint64_t)native_adreno_kdiag_ib1[idx][1] << 32) |
++                                                  native_adreno_kdiag_ib1[idx][0];
++                            if (cand == ib1) { picked = idx; break; }
++                        }
++                        const uint32_t total_w = native_adreno_kdiag_ib1[picked][2];
++                        snprintf(line, sizeof line,
++                                 "[gpu] IBSTAT ib1=0x%llx rem=%u(0x%x) init=%u ib2=0x%llx rem=%u init=%u st3=0x%x cpst1=0x%x roq=0x%x total_w=%u seq=%u slot=%u\n",
++                                 (unsigned long long)ib1, ib1Rem, ib1Rem, ib1Init,
++                                 (unsigned long long)ib2, ib2Rem, ib2Init,
++                                 st3, cpst1, roq, total_w, seq, picked);
++                        opdPuts(line);
++                        /* pos = total_w - rem, with the remaining count bounded by the total. */
++                        uint32_t pos = 0;
++                        if (ib1Rem <= total_w) pos = total_w - ib1Rem;
++                        else pos = total_w; /* rem implausible: fall back to the tail window */
++                        uint32_t from = 0, to = 0;
++                        if (total_w) {
++                            if (ib1Rem <= total_w && pos <= total_w) {
++                                /* 32 words before the stop, 8 after it. */
++                                from = pos > 32u ? pos - 32u : 0u;
++                                to = pos + 8u < total_w ? pos + 8u : total_w;
++                            } else {
++                                from = total_w > 32u ? total_w - 32u : 0u;
++                                to = total_w;
++                            }
++                        }
++                        snprintf(line, sizeof line, "[gpu] IBPOS pos=%u from=%u to=%u\n", pos, from, to);
++                        opdPuts(line);
++                        const uint32_t head = native_adreno_kdiag_ib1[picked][3];
++                        const uint32_t tail = native_adreno_kdiag_ib1[picked][4];
++                        for (uint32_t at = from; at < to;) {
++                            const uint32_t take = (to - at) < 8u ? (to - at) : 8u;
++                            char hex[8 * 11 + 1];
++                            unsigned hn = 0;
++                            for (uint32_t k = 0; k < take; ++k) {
++                                const uint32_t idx = at + k;
++                                uint32_t w = 0;
++                                bool have = false;
++                                if (idx < head) { w = native_adreno_kdiag_ib1[picked][6 + idx]; have = true; }
++                                else if (tail && idx >= total_w - tail) {
++                                    w = native_adreno_kdiag_ib1[picked][6 + 256u + (idx - (total_w - tail))];
++                                    have = true;
++                                }
++                                hn += (unsigned)snprintf(hex + hn, sizeof hex - hn, " %08x", have ? w : 0xdeadbeefu);
++                                if (hn >= sizeof hex - 12u) break;
++                            }
++                            hex[hn] = 0;
++                            snprintf(line, sizeof line, "[gpu] IBW[%u]%s\n", at, hex);
++                            opdPuts(line);
++                            at += take;
++                        }
++                    }
+                 }
+             }
+         }
