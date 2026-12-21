@@ -1,0 +1,344 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.9: opaque scanout, and stop width reaching BASE_HI
+
+Two defects, both visible in the M2.8 boot log (test28).
+
+1. The frame kept its alpha. present() copied the compositor's BGRA8 surface
+   row by row and wrote it through unchanged, so the DPU blended every pixel
+   with whatever alpha the surface carried. Anything the compositor drew with
+   alpha < 0xff came out as a black block: Liquid Glass controls, widgets,
+   Finder windows. AdrenoMetal's own scanout_convert.ll avoids this with
+   scanout_opaque, which forces the top byte:
+
+       dst[y * dstStridePx + x] = src[y * srcStridePx + x] | 0xff000000u;
+
+   present() now runs that kernel once per frame, and falls back to a single
+   whole-frame copyFromBuffer when the strides match (row by row only when they
+   differ), instead of 2,400 copies per frame.
+
+2. Every test since test27 logs the same SMMU fault:
+
+       fsr=0x80000402 far=0xd404c006880
+
+   Split it: BASE_LO = 0x4c006880, BASE_HI = 0xd40 = 3392, the panel width. The
+   A6xx texture descriptor packs its dimensions into DW1
+   (WIDTH[14:0] | HEIGHT[29:15]), and for 3392x2400 that word is 0x04b00d40, so
+   (dw1 & 0x1ffff) == 0xd40. The A8xx layout puts BASE_HI in exactly that field
+   instead. A descriptor built with the A6xx word order and read by an A840
+   therefore resolves to 0xd404c006880. The packer's A8xx branches were audited
+   and are correct, and chip_id is correct (0x44050a31 in the log), so what was
+   missing was a test that would notice if either stopped being true: nothing
+   built pm4_a8xx_test, so the A8XX descriptor suite never ran.
+
+   This adds the regression test (a 3392-wide surface must leave BASE_HI holding
+   the address high half and nothing else, and the A6xx arithmetic that produces
+   the faulting value is asserted too, so the test documents the cause) and
+   wires pm4_a8xx_test into tools/run_cpp_tests.py.
+
+No binary, no firmware, no log: source and one test runner only.
+---
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -613,10 +613,61 @@
+     Stats *stats() { return stats_; }
+ 
+ private:
++    // scanout_opaque: copy the frame and force alpha to 0xff.
++    //
++    // A straight copy keeps the surface's alpha, and the DPU blends every pixel
++    // with it, so anything the compositor drew with alpha < 0xff (Liquid Glass
++    // controls, widgets, Finder windows) lands as a black block. The conversion
++    // is the same one AdrenoMetal's scanout_convert.ll does:
++    //   dst[y * dstStridePx + x] = src[y * srcStridePx + x] | 0xff000000u;
++    static const char *kScanoutOpaqueSource(void) {
++        return "#include <metal_stdlib>\n"
++               "using namespace metal;\n"
++               "kernel void scanout_opaque(device const uint *src [[buffer(0)]],\n"
++               "                           device uint *dst [[buffer(1)]],\n"
++               "                           constant uint &width [[buffer(2)]],\n"
++               "                           constant uint &height [[buffer(3)]],\n"
++               "                           constant uint &srcStridePx [[buffer(4)]],\n"
++               "                           constant uint &dstStridePx [[buffer(5)]],\n"
++               "                           uint2 gid [[thread_position_in_grid]]) {\n"
++               "    if (gid.x >= width || gid.y >= height) return;\n"
++               "    const uint p = src[gid.y * srcStridePx + gid.x];\n"
++               "    dst[gid.y * dstStridePx + gid.x] = p | 0xff000000u;\n"
++               "}\n";
++    }
++
++    // Built once per client: the shader and its pipeline are immutable.
++    bool ensureOpaquePipeline() {
++        if (opaquePipeline_) return true;
++        if (opaqueFailed_) return false;
++        @autoreleasepool {
++            NSError *err = nil;
++            id<MTLLibrary> lib = [device_ newLibraryWithSource:
++                                      [NSString stringWithUTF8String:kScanoutOpaqueSource()]
++                                                        options:nil
++                                                          error:&err];
++            if (!lib) {
++                opaqueFailed_ = true;
++                return false;
++            }
++            id<MTLFunction> fn = [lib newFunctionWithName:@"scanout_opaque"];
++            if (!fn) {
++                opaqueFailed_ = true;
++                return false;
++            }
++            opaquePipeline_ = [device_ newComputePipelineStateWithFunction:fn error:&err];
++            if (!opaquePipeline_) {
++                opaqueFailed_ = true;
++                return false;
++            }
++        }
++        return true;
++    }
++
+     int present(const Swap &swap) {
+-        // M2.8 copies BGRA8 on the GPU only. A half-float frame needs the
+-        // conversion kernel; until that is here the display driver's CPU path keeps
+-        // it (this returns kBadFrame, the swap is completed failed and counted).
++        // M2.9 still handles BGRA8 only. A half-float frame needs the conversion
++        // kernel; until that is here the display driver's CPU path keeps it (this
++        // returns kBadFrame, the swap is completed failed and counted).
+         if (swap.format != kFormatBGRX8888) return kBadFrame;
+         if (!swap.address || !swap.bytes || !swap.width || !swap.height) return kBadFrame;
+         const size_t page = (size_t)getpagesize();
+@@ -632,26 +683,65 @@
+         int result = kOk;
+         @autoreleasepool {
+             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+-            id<MTLBlitCommandEncoder> blit = cb ? [cb blitCommandEncoder] : nil;
+-            if (!cb || !blit) {
+-                result = kNoResource;
++            if (!cb) return kNoResource;
++            if (ensureOpaquePipeline()) {
++                // One dispatch for the whole frame. Strides are in pixels because the
++                // kernel indexes uint, so both must be whole pixels (they are: every
++                // BGRA8 row is width * 4 bytes, and both strides are >= that).
++                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
++                if (!enc) {
++                    result = kNoResource;
++                } else {
++                    struct { uint32_t width, height, srcStridePx, dstStridePx; } args = {
++                        (uint32_t)swap.width, (uint32_t)swap.height,
++                        (uint32_t)(swap.stride / 4), (uint32_t)(scanout_.stride / 4)};
++                    [enc setComputePipelineState:opaquePipeline_];
++                    [enc setBuffer:source offset:0 atIndex:0];
++                    [enc setBuffer:target_ offset:0 atIndex:1];
++                    [enc setBytes:&args.width length:sizeof(uint32_t) atIndex:2];
++                    [enc setBytes:&args.height length:sizeof(uint32_t) atIndex:3];
++                    [enc setBytes:&args.srcStridePx length:sizeof(uint32_t) atIndex:4];
++                    [enc setBytes:&args.dstStridePx length:sizeof(uint32_t) atIndex:5];
++                    // 16x16 per threadgroup, clipped by the kernel's own bounds test.
++                    const MTLSize groups = MTLSizeMake((swap.width + 15u) / 16u,
++                                                       (swap.height + 15u) / 16u, 1);
++                    [enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
++                    [enc endEncoding];
++                    [cb commit];
++                    [cb waitUntilCompleted];
++                    if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
++                }
+             } else {
+-                // Row by row: the surface's stride may differ from the scanout's, and
+-                // the scanout is device memory (one wide copy would be wrong there).
+-                for (uint32_t y = 0; y < swap.height; ++y) {
+-                    [blit copyFromBuffer:source
+-                            sourceOffset:(NSUInteger)y * (NSUInteger)swap.stride
+-                                toBuffer:target_
+-                       destinationOffset:(NSUInteger)y * scanout_.stride
+-                                   size:row];
++                // No pipeline: copy on the blit path instead. One copy covers the whole
++                // frame whenever the strides agree, which is the common case; only a
++                // differing stride needs a row at a time.
++                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
++                if (!blit) {
++                    result = kNoResource;
++                } else {
++                    if (swap.stride == scanout_.stride) {
++                        [blit copyFromBuffer:source
++                                sourceOffset:0
++                                    toBuffer:target_
++                           destinationOffset:0
++                                       size:(NSUInteger)scanout_.stride * (NSUInteger)swap.height];
++                    } else {
++                        for (uint32_t y = 0; y < swap.height; ++y) {
++                            [blit copyFromBuffer:source
++                                    sourceOffset:(NSUInteger)y * (NSUInteger)swap.stride
++                                        toBuffer:target_
++                               destinationOffset:(NSUInteger)y * scanout_.stride
++                                           size:row];
++                        }
++                    }
++                    [blit endEncoding];
++                    [cb commit];
++                    [cb waitUntilCompleted];
++                    if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
+                 }
+-                [blit endEncoding];
+-                [cb commit];
+-                [cb waitUntilCompleted];
+-                if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
+             }
+         }
+-        // ARC owns this buffer; the blit only borrows it for the encode below.
++        // ARC owns this buffer; the encoders only borrow it.
+         return result;
+     }
+     // The accelerator's externalMethod reads the real method from the first eight
+@@ -687,6 +777,9 @@
+     id<MTLDevice> device_ = nil;
+     id<MTLBuffer> target_ = nil;
+     id<MTLCommandQueue> queue_ = nil;
++    // scanout_opaque, built once (see ensureOpaquePipeline).
++    id<MTLComputePipelineState> opaquePipeline_ = nil;
++    bool opaqueFailed_ = false;
+     Mode mode_ = {};
+     Scanout scanout_ = {};
+     Stats *stats_ = nullptr;
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -196,6 +196,89 @@
+     assert(td840[9] == A8XX_TEX_MEMOBJ_9_MIN_LOD_CLAMP(1.5f));
+     assert(td840[10] == 0u && td840[15] == 0u);
+ 
++    // ---------- OPD2511 M2.9: width must never reach BASE_HI on A8XX ----------
++    {
++        // The panel geometry from the failing device. 3392 = 0xd40, and the fault
++        // address was 0xd404c006880: high half 0xd40, low half a valid IOVA. If any
++        // packer writes the A6xx WIDTH|HEIGHT word where the A840 reads BASE_HI, the
++        // first descriptor for this surface faults at exactly that address.
++        constexpr uint32_t kPanelW = 3392u;
++        constexpr uint32_t kPanelH = 2400u;
++        constexpr uint64_t kPanelVa = 0x4c006880ULL;  // the fault's low half, a real IOVA
++
++        // 2D texture at panel size.
++        {
++            NmA740TextureDescParams p{};
++            p.gpu_va = kPanelVa;
++            p.width = kPanelW;
++            p.height = kPanelH;
++            p.depth_or_layers = 1;
++            p.stride_bytes = kPanelW * 4u;
++            p.mip_levels = 1;
++            p.sample_count = 1;
++            p.pixel_format = NM_FMT_BGRA8_UNORM;
++            p.layout = NM_LAYOUT_LINEAR;
++            p.tex_type = NM_A740_TEX_2D;
++            uint32_t d[16] = {};
++            assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &p, nullptr, 0.0f, d) == NM_EMIT_OK);
++            // DW1 low 17 bits are the address high half only: this VA is below 4 GiB,
++            // so they must be zero. Anything else is width or height leaking in.
++            assert((d[1] & 0x1FFFFu) == static_cast<uint32_t>((kPanelVa >> 32u) & 0x1FFFFULL));
++            assert((d[1] & 0x1FFFFu) == 0u);
++            // The dimensions live in DW2, not DW1.
++            assert((d[2] & A8XX_TEX_MEMOBJ_2_WIDTH__MASK) == A8XX_TEX_MEMOBJ_2_WIDTH(kPanelW));
++            assert((d[2] & A8XX_TEX_MEMOBJ_2_HEIGHT__MASK) == A8XX_TEX_MEMOBJ_2_HEIGHT(kPanelH));
++            // The reconstructed address must be the real one, not the faulting one.
++            const uint64_t reconstructed =
++                (static_cast<uint64_t>(d[1] & 0x1FFFFu) << 32u) |
++                (static_cast<uint64_t>(d[0]) & ~0x3FULL);
++            assert(reconstructed == (kPanelVa & ~0x3FULL));
++            assert(reconstructed != 0xd404c006880ULL);
++        }
++
++        // Typed texture buffer whose element count happens to be the panel width.
++        {
++            NmA740TextureDescParams p{};
++            p.gpu_va = kPanelVa;
++            p.width = kPanelW;  // elements for a buffer view
++            p.height = 1;
++            p.depth_or_layers = 1;
++            p.stride_bytes = 0;
++            p.mip_levels = 1;
++            p.sample_count = 1;
++            p.pixel_format = NM_FMT_RGBA8_UNORM;
++            p.layout = NM_LAYOUT_LINEAR;
++            p.tex_type = NM_A740_TEX_BUFFER;
++            uint32_t d[16] = {};
++            assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &p, nullptr, 0.0f, d) == NM_EMIT_OK);
++            assert((d[1] & 0x1FFFFu) == 0u);
++            // The element count goes to NUM_ELEMENTS, which is the whole DW2.
++            assert(d[2] == A8XX_TEX_MEMOBJ_2_NUM_ELEMENTS(kPanelW));
++            const uint64_t reconstructed =
++                (static_cast<uint64_t>(d[1] & 0x1FFFFu) << 32u) |
++                (static_cast<uint64_t>(d[0]) & ~0x3FULL);
++            assert(reconstructed != 0xd404c006880ULL);
++        }
++
++        // SSBO descriptor for the same width.
++        {
++            uint32_t d[16] = {};
++            assert(nm_a740_pack_buffer_descriptor_for_chip(NM_ADRENO840_CHIP_ID, kPanelVa, 4096, d) == NM_EMIT_OK);
++            assert((d[1] & 0x1FFFFu) == 0u);
++        }
++
++        // And the A6xx layout really does produce the faulting value, which is why
++        // the A840 must never be handed one: this asserts the *cause*, so the test
++        // documents the arithmetic instead of merely restating the fix.
++        {
++            const uint32_t a6xx_dw1 = A6XX_TEX_MEMOBJ_1_WIDTH(kPanelW) | A6XX_TEX_MEMOBJ_1_HEIGHT(kPanelH);
++            assert((a6xx_dw1 & 0x1FFFFu) == 0xd40u);
++            const uint64_t poisoned =
++                (static_cast<uint64_t>(a6xx_dw1 & 0x1FFFFu) << 32u) | kPanelVa;
++            assert(poisoned == 0xd404c006880ULL);
++        }
++    }
++
+     // ---------- OPD2511 M2.2: A8XX SSBO / R8_UINT buffer descriptor layout ----------
+     {
+         const uint64_t bva = 0x0000000102000010ULL;
+diff --git a/tools/run_cpp_tests.py b/tools/run_cpp_tests.py
+--- a/tools/run_cpp_tests.py
++++ b/tools/run_cpp_tests.py
+@@ -677,9 +677,48 @@
+         )
+ 
+ 
++def run_pm4_a8xx_tests(repo_root: Path) -> None:
++    """OPD2511 M2.9: the A8XX descriptor tests, built and run like the A740 ones.
++
++    pm4_a8xx_test covered the A840 descriptor layouts but no runner built it, so
++    a broken A8XX word layout could reach a device unnoticed. The 0xd404c006880
++    SMMU fault (BASE_HI carrying the 3392 panel width) is what that gap cost, so
++    this binary is now part of the suite.
++    """
++    pm4_dir = repo_root / "cpp/pm4-a740"
++    with tempfile.TemporaryDirectory() as td:
++        td_path = Path(td)
++        bin_path = td_path / "pm4_a8xx_test"
++        cmd = [
++            "g++",
++            "-std=c++20",
++            "-Wall",
++            "-Wextra",
++            "-Wno-missing-field-initializers",
++            "-Werror",
++            "-fsanitize=address,undefined",
++            "-fno-omit-frame-pointer",
++            f"-I{repo_root / 'schema/include'}",
++            f"-I{pm4_dir / 'include'}",
++            f"-I{pm4_dir / 'third_party/mesa-registers/generated'}",
++            str(pm4_dir / "src/ib_writer.cpp"),
++            str(pm4_dir / "src/emitter.cpp"),
++            str(pm4_dir / "src/sysmem_3d.cpp"),
++            str(pm4_dir / "src/gmem_a740.cpp"),
++            str(pm4_dir / "src/ubwc_a740.cpp"),
++            str(pm4_dir / "src/descriptors_a740.cpp"),
++            str(pm4_dir / "tests/pm4_a8xx_test.cpp"),
++            "-o",
++            str(bin_path),
++        ]
++        subprocess.run(cmd, check=True)
++        subprocess.run([str(bin_path)], check=True)
++
++
+ def main() -> int:
+     repo_root = Path(__file__).resolve().parents[1]
+     run_pm4_a740_tests(repo_root)
++    run_pm4_a8xx_tests(repo_root)
+     run_compiler_shim_tests(repo_root)
+     return 0
+ 

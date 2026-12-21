@@ -205,6 +205,18 @@ jobs:
           echo "NativeMetal after M1..M2.8:"
           git -C "$NM" diff --stat
 
+      - name: Apply Adreno 840 M2.9 opaque scanout patch (pure text, on top of M2.8)
+        run: |
+          PATCH11="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0011-a840-scanout-opaque-and-a8xx-guard.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          if grep -q "GIT binary patch" "$PATCH11" || grep -q "^Binary files " "$PATCH11"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH11"
+          git -C "$NM" apply "$PATCH11"
+          echo "NativeMetal after M1..M2.9:"
+          git -C "$NM" diff --stat
+
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
           K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"
@@ -215,6 +227,17 @@ jobs:
           git -C ws/UniXNU-iceland apply "$K3"
           echo "UniXNU-iceland after M2.8:"
           git -C ws/UniXNU-iceland diff --stat
+
+      - name: Apply Adreno 840 M2.9 IODisplay attach-step diagnostic (pure text, GopFramebuffer submodule)
+        run: |
+          K4="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0004-a840-iodisplay-attach-step.patch"
+          if grep -q "GIT binary patch" "$K4" || grep -q "^Binary files " "$K4"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU/drivers/GopFramebuffer apply --check "$K4"
+          git -C ws/UniXNU/drivers/GopFramebuffer apply "$K4"
+          echo "GopFramebuffer after M2.9:"
+          git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
 
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
         run: |

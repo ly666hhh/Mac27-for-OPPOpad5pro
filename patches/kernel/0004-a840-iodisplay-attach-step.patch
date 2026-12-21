@@ -1,0 +1,63 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.9: say which step of the IODisplay attach failed
+
+Every test since the framebuffer came up logs:
+
+    NativeLegacyDisplay: display object not attached (kext 0)
+
+That cannot be acted on. `kext 0` is kOSReturnSuccess, because
+OSKextLoadKextWithIdentifier finds com.apple.iokit.IOGraphicsFamily already in
+the kernel (it is one of the prelink roots), so the return code says nothing
+about the failure. The attach is a four-step sequence and three of the steps end
+in the same line:
+
+    allocClassWithName("IODisplay")   IOGraphicsFamily not linked in
+    OSDynamicCast(IOService, object)  class found but not an IOService
+    display->init()                   init refused (no provider yet)
+    display->attach(self)             init ok, attach refused
+
+This adds one line naming the step, and leaves the existing line unchanged so the
+older logs stay comparable.
+
+Why it matters: WindowServer ties a touch screen to the display whose UUID is the
+digitizer's displayUUID, and an unattached IODisplay is also the most likely
+reason no client ever registers at the vsync list armVsync reads, which is the
++0/5s in test28's vsync=(hz=60 +0/5s) field.
+---
+ NativeLegacyDisplay.cpp | 25 ++++++++++++++++++++-----
+ 1 file changed
+---
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -2518,15 +2518,30 @@
+         IOService *display=OSDynamicCast(IOService,object);
+         OSData *edid=OSDynamicCast(OSData,self->getProperty("NativeDisplayEDID"));
+         bool attached=false;
+-        if(display && edid && display->init()) {
++        // M2.9: which step refused. "not attached (kext 0)" alone cannot be acted on:
++        // kext 0 is kOSReturnSuccess, and three different failures all end there.
++        const char *step="class";
++        if(!object) {
++            step="alloc";                       // IODisplay metaclass absent
++        } else if(!display) {
++            step="cast";                        // present but not an IOService
++        } else if(!edid) {
++            step="edid";                        // our own property missing
++        } else if(display->init()) {
+             const uint8_t *bytes=static_cast<const uint8_t *>(edid->getBytesNoCopy());
+             display->setProperty("IODisplayEDID",edid);
+             display->setProperty("DisplayVendorID",(unsigned long long)(bytes[8]<<8|bytes[9]),32);
+             display->setProperty("DisplayProductID",(unsigned long long)(bytes[10]|bytes[11]<<8),32);
+             display->setName("NativeDisplay");
++            step="attach";
+             attached=display->attach(self);
++        } else {
++            step="init";                        // IODisplay::init() returned false
+         }
+         IOLog("NativeLegacyDisplay: display object %s (kext %d)\n",attached?"attached":"not attached",(int)loaded);
++        if(!attached)
++            IOLog("NativeLegacyDisplay: attach step=%s object=%p display=%p edid=%p\n",
++                  step,object,display,edid);
+         OSSafeReleaseNULL(object);
+         self->release();
+         thread_terminate(current_thread());
