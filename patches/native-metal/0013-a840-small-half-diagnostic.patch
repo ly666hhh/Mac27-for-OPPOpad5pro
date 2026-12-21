@@ -1,8 +1,8 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index a2de506..81f9c93 100644
+index c16d994..50c508d 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -1446,6 +1446,46 @@ static os_log_t nm_v2_os_log(void) {
+@@ -1775,6 +1775,46 @@ static os_log_t nm_v2_os_log(void) {
      return sLog;
  }
  
@@ -49,3 +49,19 @@ index a2de506..81f9c93 100644
  static void nm_v2_oslog_err(const char *fmt, ...) {
      static std::atomic<uint32_t> sOsLogCount{0};
      const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);
+@@ -11323,6 +11363,7 @@ static id<MTLSamplerState> nm_v2_sampler_with_lod(id<MTLSamplerState> sampler, f
+     sp.lod_bias = bias;
+     NMV2SamplerState *o = [[NMV2SamplerState alloc] init];
+     if (nm_a740_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_state(src->_device)), &sp, o->_a740Descriptor) != NM_EMIT_OK) return sampler;
++    nm_v2_note_sampler(&sp, o->_a740Descriptor);  // OPD2511 M2.12: first few samplers only
+     o->_device = src->_device;
+     o->_params = sp;
+     o->_hasParams = YES;
+@@ -16472,6 +16513,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
+     if (nm_a740_pack_texture_descriptor_ex_for_chip(nm_v2_state_chip_id(nm_v2_state(_device)), &p, _swizzle, _minLodClamp, localDesc) != NM_EMIT_OK) {
+         return NO;
+     }
++    nm_v2_note_small_half_view(&p, localDesc);  // OPD2511 M2.12: no-op unless small half-float
+     uint8_t expected = 0u;
+     if (_cachedA740DescState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel,
+                                                      std::memory_order_relaxed)) {
