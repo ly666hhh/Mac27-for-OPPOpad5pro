@@ -1,0 +1,62 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M2.8: say in the [fb] line whether the hand-off presenter
+ started and which vsync events fired
+
+test27 showed gpres=(off=0 done=0) and vsync=(hz=60 +0/5s) for 200 seconds with
+no way to tell the two possible causes apart:
+
+  * the kernel hand-off presenter never started (fb-gpu=1 parsed, but
+    NativeGOPPresenter::start refused the console mapping), or
+  * it started and no client ever called waitSwap, so offer() saw gpuClient
+    false and refused every frame;
+
+and, for vsync, whether armVsync was never called at all or was called and
+returned early because vsyncWanted() read an empty client list at +8312.
+
+Both are one read of state the driver already keeps, so this adds two fields to
+the existing [fb] line and nothing else:
+
+  gop=(ready=%u handoff=%u)  native_gop_ready, and whether the presenter exists
+  vse=[...]                  vsyncEvents[0..5]
+
+No notification is sent on an empty client list. native_legacy_vsync_notify
+walks that list, so a tick with no client would send nothing and would only hide
+which of the two faults is real.
+---
+ IcelandLegacyDisplayProbe.cpp | 10 +
+ 1 file changed
+
+--- a/package/IcelandLegacyDisplayProbe.cpp
++++ b/package/IcelandLegacyDisplayProbe.cpp
+@@ -566,6 +566,9 @@
+ extern "C" volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
+ extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]);
+ extern "C" volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions, native_gop_gpu_failures;
++// M2.8: the presenter's own state. ready is set by NativeGOPPresenter::start once the
++// scanout mapping matches the console; gpuMode is fb-gpu=1 having been parsed there.
++extern "C" volatile uint32_t native_gop_ready;
+ 
+ static void fb_opd_puts(const char *s) {
+     while (*s) opd2513_log_putc(*s++);
+@@ -677,7 +680,7 @@
+         (void)lastUs; (void)avgUs; (void)maxUs;
+         char line[512];
+         snprintf(line, sizeof line,
+-                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x)\n",
++                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x) gop=(ready=%u handoff=%u) vse=[%llu,%llu,%llu,%llu,%llu,%llu]\n",
+                  round * 5,
+                  (unsigned)native_legacy_swap_validation_calls,
+                  (unsigned)native_legacy_swap_accepted_count,
+@@ -698,7 +701,11 @@
+                  (unsigned long long)dVsync,
+                  (unsigned long long)vsyncEvents[3],
+                  nonzero, sampleMid,
+-                 girq[0], girq[2]);
++                 girq[0], girq[2],
++                 (unsigned)native_gop_ready, gpuHandoffPresenter ? 1u : 0u,
++                 (unsigned long long)vsyncEvents[0], (unsigned long long)vsyncEvents[1],
++                 (unsigned long long)vsyncEvents[2], (unsigned long long)vsyncEvents[3],
++                 (unsigned long long)vsyncEvents[4], (unsigned long long)vsyncEvents[5]);
+         fb_opd_puts(line);
+         if ((round == 7 || round == 12) && &armcpu_smp_running && &armcpu_core_timer && &armcpu_core_sgi) {
+             snprintf(line, sizeof line,

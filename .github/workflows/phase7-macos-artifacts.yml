@@ -207,12 +207,12 @@ jobs:
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
-          K10="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0010-a840-fb-gop-vsync-observability.patch"
-          if grep -q "GIT binary patch" "$K10" || grep -q "^Binary files " "$K10"; then
+          K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"
+          if grep -q "GIT binary patch" "$K3" || grep -q "^Binary files " "$K3"; then
             echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
           fi
-          git -C ws/UniXNU-iceland apply --check "$K10"
-          git -C ws/UniXNU-iceland apply "$K10"
+          git -C ws/UniXNU-iceland apply --check "$K3"
+          git -C ws/UniXNU-iceland apply "$K3"
           echo "UniXNU-iceland after M2.8:"
           git -C ws/UniXNU-iceland diff --stat
 
