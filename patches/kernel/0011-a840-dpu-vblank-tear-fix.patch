@@ -1,0 +1,76 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.5: confirm the DPU 13.0 direct flip at VBlank before retiring the swap
+
+test33-36 showed 100% DPU direct scanout (dir=3893 fail=0, fmt bgra) but boot and
+window-open tearing.  latchTick() retired the swap as soon as CTL0_FLUSH read 0,
+or after the 50 ms late timeout even while the flush was still pending, without
+checking the panel frame counter; the previous scanout slot could then be handed
+back to the compositor before the next VBlank latched the new VIG address.
+
+In the iceDirect path, sample iceland_dpu_refresh()'s INTF frame counter right
+after flip() and hold latchTick() until both CTL0_FLUSH is clear and the frame
+counter has advanced.  No retirement on the late timeout while pending.  Requires
+vsync-lock=1 (the probe lock); otherwise the old flush-only behaviour is kept.
+
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -358,6 +358,7 @@
+ extern "C" bool iceland_dpu_faulted(void) __attribute__((weak_import));
+ extern "C" uint32_t iceland_dpu_panel_iova(void) __attribute__((weak_import));
+ extern "C" bool iceland_dpu_refresh_probe(void) __attribute__((weak_import));
++extern "C" bool iceland_dpu_refresh(uint32_t *frame,uint64_t *since_ns,uint32_t *since_q16) __attribute__((weak_import));
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -731,6 +732,8 @@
+     bool directOn=false,directBoot=true;
+     bool iceDirect=false;                      // dpu-direct=1: SM8850P DPU 13.0 scans the surface (BGRA only)
+     uint32_t iceStride=0;                      // panel row bytes the driver validated
++    uint32_t iceFlipFrame=0;                   // INTF frame count read right after the last direct flip
++    bool iceFlipFrameValid=false,iceLatchLate=false;
+     IOInterruptEventSource *vblankWakeSource; // no initializer: zero-allocated by IOKit
+     bool gopHwVblank;                         // no initializer: zero-allocated by IOKit
+     static void hwVblankCallback(void *ctx) {
+@@ -943,6 +946,14 @@
+         if(iceDirect) {
+             // M3.1: SM8850P DPU 13.0 - the board driver writes the four VIG source addresses and flushes CTL0.
+             if(&iceland_dpu_flip)iceland_dpu_flip(iova);
++            // M3.5: sample the panel's frame counter after the flush write; latchTick() retires the swap only once the
++            // count has moved, i.e. after the VBlank that latched the new VIG address and its CTL0 flush has passed.
++            iceFlipFrameValid=false;
++            if(&iceland_dpu_refresh) {
++                uint32_t frame=0;uint64_t sinceNs=0;uint32_t sinceQ16=0;
++                if(iceland_dpu_refresh(&frame,&sinceNs,&sinceQ16)){iceFlipFrame=frame;iceFlipFrameValid=true;}
++            }
++            iceLatchLate=false;
+             return;
+         }
+         if(!mdp)return;
+@@ -1349,9 +1360,26 @@
+                 }
+             }
+         }
++        // M3.5: DPU 13.0 direct scanout. The old 50 ms "late" path retired an unconfirmed latch; with the panel still
++        // scanning the previous slot that hands its memory back to the compositor early and tears. Hold the swap until
++        // both the board driver's CTL0 flush has cleared and the INTF frame counter sampled after the flip has moved;
++        // iceland_dpu_refresh() is available only when vsync-lock=1 locked the video line phase (gRr.ok).
++        bool iceHold=false;
++        if(iceDirect && iceFlipFrameValid && (&iceland_dpu_refresh)) {
++            if(pending)iceHold=true;
++            else {
++                uint32_t frame=0;uint64_t sinceNs=0;uint32_t sinceQ16=0;
++                if(iceland_dpu_refresh(&frame,&sinceNs,&sinceQ16) && frame==iceFlipFrame)iceHold=true;
++            }
++        }
+         gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),flush,ns,shownSlot,pendingSlot);
+         const bool late=ns>=50000000ull;
+         if(pending && !late){armLatchTimer(false);return;}
++        if(iceHold) {
++            if(late && !iceLatchLate){iceLatchLate=true;native_legacy_direct[3]=native_legacy_direct[3]+1;}
++            armLatchTimer(false);
++            return;
++        }
+         if(native_latch::finishLatch(gopVsyncPll,pending,late,latchNow,vsyncPllAnchor,latchCoarseWake)==native_latch::LatchOutcome::CoarseOvershoot) {
+             ++latchCoarseOvershoots;
+             __atomic_store_n(&native_legacy_latch_stats[2],latchCoarseOvershoots,__ATOMIC_RELAXED);

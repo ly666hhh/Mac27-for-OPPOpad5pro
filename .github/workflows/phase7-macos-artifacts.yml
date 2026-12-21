@@ -308,6 +308,17 @@ jobs:
           echo "GopFramebuffer after M3.1:"
           git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
 
+      - name: Apply Adreno 840 M3.5 VBlank-confirmed direct scanout latch patch (pure text, GopFramebuffer submodule)
+        run: |
+          K11="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0011-a840-dpu-vblank-tear-fix.patch"
+          if grep -q "GIT binary patch" "$K11" || grep -q "^Binary files " "$K11"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU/drivers/GopFramebuffer apply --check "$K11"
+          git -C ws/UniXNU/drivers/GopFramebuffer apply "$K11"
+          echo "GopFramebuffer after M3.5:"
+          git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
+
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
         run: |
           python3 - << 'PY'
@@ -385,6 +396,17 @@ jobs:
           git -C ws/UniXNU apply --check "$K7"
           git -C ws/UniXNU apply "$K7"
           echo "UniXNU after M2.12:"
+          git -C ws/UniXNU diff --stat
+
+      - name: Apply Adreno 840 M3.5 display safe-area-off profile patch (pure text)
+        run: |
+          K13="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0013-a840-display-safearea-off.patch"
+          if grep -q "GIT binary patch" "$K13" || grep -q "^Binary files " "$K13"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU apply --check "$K13"
+          git -C ws/UniXNU apply "$K13"
+          echo "UniXNU after M3.5:"
           git -C ws/UniXNU diff --stat
 
       - name: Build macOS 27.3 userspace runtime (gpu-addon + trustcache)

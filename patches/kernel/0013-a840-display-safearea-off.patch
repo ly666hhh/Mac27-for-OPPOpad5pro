@@ -1,0 +1,22 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.5: clear the OLED and round-corner display keys in the ADT profile
+
+M2.12 already set partially-occluded-display=0, but the /product ADT still carried
+oled-display=1 and has-round-cornered-mac-display=1. macOS uses those keys to draw
+the top safe-area bar and the camera pill on a 3392x2400 panel that has neither an
+OLED notch nor rounded display corners. Set all three display shape keys to 0.
+
+diff --git a/profiles/os/macos-27.3-26C5035r/profile.toml b/profiles/os/macos-27.3-26C5035r/profile.toml
+--- a/profiles/os/macos-27.3-26C5035r/profile.toml
++++ b/profiles/os/macos-27.3-26C5035r/profile.toml
+@@ -152,8 +152,8 @@
+ "artwork-scale-factor" = 2
+ "artwork-device-subtype" = 1986
+ "allow-32bit-apps" = 1
+-"oled-display" = 1
+-"has-round-cornered-mac-display" = 1
++"oled-display" = 0
++"has-round-cornered-mac-display" = 0
+ "partially-occluded-display" = 0
+ "supports-burnin-mitigation" = 1
+ "display-mirroring" = 1

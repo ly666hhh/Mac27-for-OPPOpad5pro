@@ -1,0 +1,174 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.5: add the WCN7860 (17cb:110e) hardware definition
+
+test36 reached ath12k_wifi7_pci_probe but failed with
+  Unknown hardware version found for WCN7850: 0xf
+0xf is not a version: the board's probe in 0010 used WCN7850's PCI window
+register 0x310c, but WCN7860 uses QCC2072's 0x3278.  The window never selected,
+so TCSR_SOC_HW_VERSION read all ones (GENMASK(11,8) = 0xf).
+
+Use WINDOW_REG_ADDRESS_QCC2072 for the WCN7860 case and read the version into
+a new ATH12K_HW_WCN7860_HW20 with QCC2072's HAL map/registers and a
+"wcn7860 hw2.0" hw_params block based on QCC2072 (fw dir WCN7860/hw2.0).
+WCN7850 keeps its own 0x310c branch unchanged.  Apply after 0010 in the
+UniXNU-sheng Ath12kWifi module.
+
+diff --git a/deps/linux/drivers/net/wireless/ath/ath12k/core.h b/deps/linux/drivers/net/wireless/ath/ath12k/core.h
+--- a/deps/linux/drivers/net/wireless/ath/ath12k/core.h
++++ b/deps/linux/drivers/net/wireless/ath/ath12k/core.h
+@@ -155,6 +155,7 @@
+ 	ATH12K_HW_QCN9274_HW20,
+ 	ATH12K_HW_WCN7850_HW20,
+ 	ATH12K_HW_IPQ5332_HW10,
++	ATH12K_HW_WCN7860_HW20,
+ 	ATH12K_HW_QCC2072_HW10,
+ };
+ 
+diff --git a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hal.c b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hal.c
+--- a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hal.c
++++ b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hal.c
+@@ -43,6 +43,13 @@
+ 		.hal_params = &ath12k_hw_hal_params_ipq5332,
+ 		.hw_regs = &ipq5332_regs,
+ 	},
++	[ATH12K_HW_WCN7860_HW20] = {
++		.hal_ops = &hal_qcc2072_ops,
++		.hal_desc_sz = sizeof(struct hal_rx_desc_qcc2072),
++		.tcl_to_wbm_rbm_map = ath12k_hal_tcl_to_wbm_rbm_map_wcn7850,
++		.hal_params = &ath12k_hw_hal_params_wcn7850,
++		.hw_regs = &qcc2072_regs,
++	},
+ 	[ATH12K_HW_QCC2072_HW10] = {
+ 		.hal_ops = &hal_qcc2072_ops,
+ 		.hal_desc_sz = sizeof(struct hal_rx_desc_qcc2072),
+diff --git a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hw.c b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+--- a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -667,6 +667,93 @@
+ 		.dp_primary_link_only = true,
+ 	},
+ 	{
++		.name = "wcn7860 hw2.0",
++		.hw_rev = ATH12K_HW_WCN7860_HW20,
++
++		.fw = {
++			.dir = "WCN7860/hw2.0",
++			.board_size = 256 * 1024,
++			.cal_offset = 256 * 1024,
++			.m3_loader = ath12k_m3_fw_loader_driver,
++			.download_aux_ucode = true,
++		},
++
++		.max_radios = 2,
++		.single_pdev_only = true,
++		.qmi_service_ins_id = ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7850,
++		.internal_sleep_clock = true,
++
++		.hw_ops = &qcc2072_ops,
++		.ring_mask = &ath12k_wifi7_hw_ring_mask_wcn7850,
++
++		.host_ce_config = ath12k_wifi7_host_ce_config_wcn7850,
++		.ce_count = 9,
++		.target_ce_config = ath12k_wifi7_target_ce_config_wlan_wcn7850,
++		.target_ce_count = 9,
++		.svc_to_ce_map =
++			ath12k_wifi7_target_service_to_ce_map_wlan_wcn7850,
++		.svc_to_ce_map_len = 14,
++
++		.rxdma1_enable = false,
++		.num_rxdma_per_pdev = 2,
++		.num_rxdma_dst_ring = 1,
++		.rx_mac_buf_ring = true,
++		.vdev_start_delay = true,
++
++		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
++				   BIT(NL80211_IFTYPE_AP) |
++				   BIT(NL80211_IFTYPE_P2P_DEVICE) |
++				   BIT(NL80211_IFTYPE_P2P_CLIENT) |
++				   BIT(NL80211_IFTYPE_P2P_GO),
++		.supports_monitor = true,
++
++		.idle_ps = true,
++		.download_calib = false,
++		.supports_suspend = true,
++		.tcl_ring_retry = false,
++		.reoq_lut_support = false,
++		.supports_shadow_regs = true,
++
++		.num_tcl_banks = 7,
++		.max_tx_ring = 3,
++
++		.mhi_config = &ath12k_wifi7_mhi_config_wcn7850,
++
++		.wmi_init = ath12k_wifi7_wmi_init_wcn7850,
++
++		.qmi_cnss_feature_bitmap = BIT(CNSS_QDSS_CFG_MISS_V01) |
++					   BIT(CNSS_PCIE_PERST_NO_PULL_V01) |
++					   BIT(CNSS_AUX_UC_SUPPORT_V01),
++
++		.rfkill_pin = 0,
++		.rfkill_cfg = 0,
++		.rfkill_on_level = 0,
++
++		.rddm_size = 0x780000,
++
++		.def_num_link = 2,
++		.max_mlo_peer = 32,
++
++		.otp_board_id_register = 0,
++
++		.supports_sta_ps = true,
++
++		.acpi_guid = &wcn7850_uuid,
++		.supports_dynamic_smps_6ghz = false,
++
++		.iova_mask = 0,
++
++		.supports_aspm = true,
++
++		.ce_ie_addr = NULL,
++		.ce_remap = NULL,
++		.bdf_addr_offset = 0,
++
++		.current_cc_support = true,
++
++		.dp_primary_link_only = false,
++	},
++	{
+ 		.name = "qcc2072 hw1.0",
+ 		.hw_rev = ATH12K_HW_QCC2072_HW10,
+ 
+diff --git a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
+--- a/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
++++ b/deps/linux/drivers/net/wireless/ath/ath12k/wifi7/pci.c
+@@ -134,6 +134,30 @@
+ 		}
+ 		break;
+ 	case WCN7860_DEVICE_ID:
++		ab->id.bdf_search = ATH12K_BDF_SEARCH_BUS_AND_BOARD;
++		ab_pci->msi_config = &ath12k_wifi7_msi_config[0];
++		ab->static_window_map = false;
++		ab_pci->pci_ops = &ath12k_wifi7_pci_ops_wcn7850;
++		/*
++		 * WCN7860 uses QCC2072's window register (0x3278), not WCN7850's 0x310c.
++		 * With 0x310c the window never selects and TCSR_SOC_HW_VERSION reads all
++		 * ones (major 0xf, test36). Init the window reg addr before the version.
++		 */
++		ab_pci->window_reg_addr = WINDOW_REG_ADDRESS_QCC2072;
++		ath12k_wifi7_pci_read_hw_version(ab, &soc_hw_version_major,
++						 &soc_hw_version_minor);
++		ab->target_mem_mode = ATH12K_QMI_MEMORY_MODE_DEFAULT;
++		switch (soc_hw_version_major) {
++		case ATH12K_PCI_W7_SOC_HW_VERSION_2:
++			ab->hw_rev = ATH12K_HW_WCN7860_HW20;
++			break;
++		default:
++			dev_err(&pdev->dev,
++				"Unknown hardware version found for WCN7860: 0x%x\n",
++				soc_hw_version_major);
++			return -EOPNOTSUPP;
++		}
++		break;
+ 	case WCN7850_DEVICE_ID:
+ 		ab->id.bdf_search = ATH12K_BDF_SEARCH_BUS_AND_BOARD;
+ 		ab_pci->msi_config = &ath12k_wifi7_msi_config[0];
