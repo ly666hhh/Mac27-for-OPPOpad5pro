@@ -286,6 +286,17 @@ jobs:
           echo "GopFramebuffer after M2.11:"
           git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
 
+      - name: Apply Adreno 840 M3.1 DPU 13.0 direct-scanout glue (pure text, GopFramebuffer submodule)
+        run: |
+          K8="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0008-a840-dpu-direct-glue.patch"
+          if grep -q "GIT binary patch" "$K8" || grep -q "^Binary files " "$K8"; then
+            echo "ERROR: binary patch forbidden under patches/kernel"; exit 1
+          fi
+          git -C ws/UniXNU/drivers/GopFramebuffer apply --check "$K8"
+          git -C ws/UniXNU/drivers/GopFramebuffer apply "$K8"
+          echo "GopFramebuffer after M3.1:"
+          git -C ws/UniXNU/drivers/GopFramebuffer diff --stat
+
       - name: Apply OPD2511 96 GiB board.toml & devicetree AAPL,phandle patches
         run: |
           python3 - << 'PY'

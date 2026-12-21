@@ -1,0 +1,174 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.1: wire the SM8850P DPU 13.0 direct scanout into NativeLegacyDisplay
+
+dpu-direct=1 was inert: IcelandDpuDirect.cpp was linked in the kernel but nothing called
+it. This glue starts the driver at boot, maps a full-screen BGRA surface into one of its
+four SMMU slots and flips to it through the existing direct-slot/latch machinery. A refused
+start or a fault falls back to the GPU presenter / CPU copy path, which keeps every frame.
+vsync-lock=1 runs the driver's refresh probe; early-retire=0 holds the swap until the copy ends.
+
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -347,6 +347,17 @@
+ static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
+ extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+ extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
++// SM8850P DPU 13.0 zero-copy direct scanout (IcelandDpuDirect.cpp, boot-arg dpu-direct=1): the board driver
++// validates VIG0..3 and the display SMMU context bank (SID 0x800) and maps the panel plus four 32 MiB slots.
++// This display maps a compositor surface into a slot and flips to it. Optional imports: a board without the
++// driver (or one with dpu-direct unset) keeps its own scanout, the sheng dpu-scanout route or the GOP copy.
++extern "C" bool iceland_dpu_direct_start(uint64_t panel_pa,uint32_t width,uint32_t height,uint32_t stride) __attribute__((weak_import));
++extern "C" uint32_t iceland_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
++extern "C" bool iceland_dpu_flip(uint32_t iova) __attribute__((weak_import));
++extern "C" bool iceland_dpu_flushed(void) __attribute__((weak_import));
++extern "C" bool iceland_dpu_faulted(void) __attribute__((weak_import));
++extern "C" uint32_t iceland_dpu_panel_iova(void) __attribute__((weak_import));
++extern "C" bool iceland_dpu_refresh_probe(void) __attribute__((weak_import));
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -718,6 +729,8 @@
+     IOTimerEventSource *fenceTimer=nullptr;
+     IOInterruptEventSource *fenceWakeSource=nullptr;
+     bool directOn=false,directBoot=true;
++    bool iceDirect=false;                      // dpu-direct=1: SM8850P DPU 13.0 scans the surface (BGRA only)
++    uint32_t iceStride=0;                      // panel row bytes the driver validated
+     IOInterruptEventSource *vblankWakeSource; // no initializer: zero-allocated by IOKit
+     bool gopHwVblank;                         // no initializer: zero-allocated by IOKit
+     static void hwVblankCallback(void *ctx) {
+@@ -782,24 +795,45 @@
+     }
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+-        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+-        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+-        if(memory)memory->release();
++        unsigned iceMode=0;PE_parse_boot_argn("dpu-direct",&iceMode,sizeof(iceMode));
++        // M3.1: SM8850P DPU 13.0 zero-copy direct scanout. dpu-direct=1 hands four SMMU slots of the display bank to the
++        // compositor's own surface; the board driver validates VIG0..3 and the bank, maps the panel and reverts to it on a
++        // fault. The sheng DPU 9.2 route (dpu-scanout) below stays for the boards that have it.
++        const bool iceWanted=(iceMode==1u) && (&iceland_dpu_direct_start) && (&iceland_dpu_map) && (&iceland_dpu_flip) &&
++                             (&iceland_dpu_flushed) && (&iceland_dpu_faulted) && (&iceland_dpu_panel_iova);
++        if(!iceWanted && (mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31)))return;
++        if(!primary || !bootMapping)return;
++        if(iceWanted) {
++            uint32_t w=0u,h=0u;getDisplayDimensions(&w,&h);
++            PE_Video video={};
++            const uint32_t stride=PE_current_console(&video)?uint32_t(video.v_rowBytes):0u;
++            if(!w || !h || !stride || !iceland_dpu_direct_start(bootMapping->getPhysicalAddress(),w,h,stride)) {
++                // REFUSED: the icedpu: line names the reason; the GOP framebuffer and its paths stay the scanout.
++                iceDirect=false;return;
++            }
++            iceDirect=true;iceStride=stride;
++            // vsync-lock=1: the driver samples INTF1/INTF2 and logs the panel's real frame timing to the rawdump.
++            if(&iceland_dpu_refresh_probe)iceland_dpu_refresh_probe();
++        }
++        if(!iceDirect) {
++            IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
++            mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
++            if(memory)memory->release();
++        }
+         directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));
+         IOWorkLoop *loop=getWorkLoop();
+         latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;
+         fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
+         const bool addedFence=fenceTimer && loop && loop->addEventSource(fenceTimer)==kIOReturnSuccess;
+         const bool addedLatch=addedFence && latchTimer && loop->addEventSource(latchTimer)==kIOReturnSuccess;
+-        if(!mdpMap || !directPages || !addedLatch) {
++        if((!iceDirect && !mdpMap) || !directPages || !addedLatch) {
+             if(addedLatch)loop->removeEventSource(latchTimer);
+             if(addedFence)loop->removeEventSource(fenceTimer);
+             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+             if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}
+-            return;
++            iceDirect=false;return;
+         }
+-        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
++        if(!iceDirect)mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+         if(const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE)) {
+             uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
+             if(ops->start && ops->start(ops->context,w,h,vsyncHz?vsyncHz:native_legacy_refresh_hz())) {
+@@ -809,7 +843,7 @@
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+         gopSurfaceFence=(sfMode!=0);
+         unsigned pipeMode=1;PE_parse_boot_argn("gop-direct-pipeline",&pipeMode,sizeof(pipeMode));
+-        gopDirectPipeline=(pipeMode!=0);
++        gopDirectPipeline=(pipeMode!=0) && !iceDirect;
+         unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));
+         gopFenceIrq=(irqMode!=0);
+         if(gopFenceIrq && &native_adreno_register_display_wake) {
+@@ -906,6 +940,12 @@
+     }
+     void flip(uint32_t iova,uint32_t stride) {
+         shownStride=stride;
++        if(iceDirect) {
++            // M3.1: SM8850P DPU 13.0 - the board driver writes the four VIG source addresses and flushes CTL0.
++            if(&iceland_dpu_flip)iceland_dpu_flip(iova);
++            return;
++        }
++        if(!mdp)return;
+         if(backendActive) {
+             if(const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE)) {
+                 if(ops->present) {
+@@ -960,7 +1000,7 @@
+             for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
+             offset+=length;
+         }
+-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
++        const uint32_t iova=ok?(iceDirect?iceland_dpu_map(unsigned(pick),directPages,count):native_ufs_dpu_map(unsigned(pick),directPages,count)):0;
+         if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+         const uint64_t firstPa=count?directPages[0]:0;
+@@ -1292,8 +1332,15 @@
+         if(!latchRequest)return;
+         const uint64_t latchNow=mach_absolute_time();
+         uint64_t ns=0;absolutetime_to_nanoseconds(latchNow-latchStart,&ns);
+-        const uint32_t flush=mdp[kCtlFlush/4];
++        // M3.1: with the SM8850P DPU 13.0 the flush state is the board driver's CTL0; a fault drops the direct route.
++        const uint32_t flush=iceDirect?((&iceland_dpu_flushed) && iceland_dpu_flushed()?0u:0x1u):(mdp?mdp[kCtlFlush/4]:0u);
+         bool pending=(flush&0x3)!=0;
++        if(iceDirect && (&iceland_dpu_faulted) && iceland_dpu_faulted()) {
++            // The driver logged the FSR and put the pipes back on the panel: the next frames go through the GPU presenter or the copy.
++            if(stagedRequest) {untake(stagedRequest);clearStaged();}
++            iceDirect=false;directOn=false;directBoot=true;
++            pending=false;
++        }
+         if(backendActive) {
+             if(const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE)) {
+                 if(ops->pollLatched) {
+@@ -1456,7 +1503,12 @@
+         if(latchTimer)latchTimer->cancelTimeout();
+         vsyncPllAnchor=0;
+         if(phase1)lastConfirmedLatchUs=0;
+-        flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;
++        if(iceDirect) {
++            const uint32_t panelIova=((&iceland_dpu_panel_iova) && iceland_dpu_panel_iova())?iceland_dpu_panel_iova():
++                                     uint32_t(bootMapping?bootMapping->getPhysicalAddress():0u);
++            flip(panelIova,iceStride);
++        } else flip(kBootIova,kBootStride);
++        directBoot=true;shownSlot=-1;
+         native_legacy_direct[8]=native_legacy_direct[8]+1;
+     }
+     bool vsyncWanted() const {
+@@ -1734,6 +1786,10 @@
+     void kickOnce() {
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
+         stat(1);
++        if(iceDirect && (&iceland_dpu_faulted) && iceland_dpu_faulted()) {
++            // M3.1: an SMMU fault on the SM8850P direct scanout; the driver logged it and put the pipes back on the panel.
++            iceDirect=false;directOn=false;directBoot=true;
++        }
+         if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
+         if(transferred) {
+             if(gopDirectPipeline && directOn && latchRequest && !stagedRequest) {
+@@ -1838,7 +1894,7 @@
+             }
+             obsSet(6,format);obsSet(7,planes);
+         }
+-        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest) {
++        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest && (!iceDirect || sourceStride==iceStride)) {
+             const int slot=directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             if(slot>=0) {
