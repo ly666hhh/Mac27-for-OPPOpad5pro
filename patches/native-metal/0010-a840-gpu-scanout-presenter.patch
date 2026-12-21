@@ -29,7 +29,7 @@ This adds the client to the plugin that is actually packaged:
 Only one client may wait: gpuClient in NativeGOPPresenter is a single flag, so
 the thread exists once, in the compositor.
 ---
- objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 373 +
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 366 +
  1 file changed
 
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
@@ -42,28 +42,18 @@ the thread exists once, in the compositor.
  #if __has_include(<IOKit/IOKitLib.h>)
  #include <IOKit/IOKitLib.h>
  #else
-@@ -94,6 +95,20 @@
+@@ -94,6 +95,10 @@
  #define IOServiceClose nm_v2_IOServiceClose
  #define IOConnectCallScalarMethod nm_v2_IOConnectCallScalarMethod
  #define IORegistryEntryGetRegistryEntryID nm_v2_IORegistryEntryGetRegistryEntryID
-+static inline kern_return_t nm_v2_IOConnectCallStructMethod(mach_port_t connection, uint32_t selector,
-+                                                             const void *input, size_t inputSize,
-+                                                             void *output, size_t *outputSize) {
-+    using Fn = kern_return_t (*)(mach_port_t, uint32_t, const void *, size_t, void *, size_t *);
-+    static Fn fn = reinterpret_cast<Fn>(nm_v2_iokit_sym("IOConnectCallStructMethod"));
-+    return fn ? fn(connection, selector, input, inputSize, output, outputSize) : kIOReturnError;
-+}
-+static inline kern_return_t nm_v2_IOConnectMapMemory64(mach_port_t connection, uint32_t type,
-+                                                       task_port_t intoTask, vm_address_t *address,
-+                                                       mach_vm_size_t *size, uint32_t options) {
-+    using Fn = kern_return_t (*)(mach_port_t, uint32_t, task_port_t, mach_vm_address_t *, mach_vm_size_t *, uint32_t);
-+    static Fn fn = reinterpret_cast<Fn>(nm_v2_iokit_sym("IOConnectMapMemory64"));
-+    return fn ? fn(connection, type, intoTask, (mach_vm_address_t *)address, size, options) : kIOReturnError;
-+}
++// IOConnectCallStructMethod and IOConnectMapMemory64 are used by the hand-off
++// client below. Both are real IOKit entry points, so no dlsym wrapper is needed:
++// the wrappers in this file only exist for the host-test branch, which does not
++// see IOKit at all.
  #endif
  #if TARGET_OS_OSX && __has_include(<mach/mach_vm.h>)
  #include <mach/mach_vm.h>
-@@ -467,6 +482,225 @@
+@@ -467,6 +472,227 @@
      return (prog && (strcmp(prog, "WindowServer") == 0 || strcmp(prog, "backboardd") == 0)) ? YES : NO;
  }
  
@@ -152,11 +142,13 @@ the thread exists once, in the compositor.
 +            return fail(2, status);
 +        mode_ = mode;
 +        const size_t page = (size_t)getpagesize();
-+        vm_address_t address = 0;
++        // IOConnectMapMemory64 takes a mach_vm_address_t; vm_address_t is the same
++        // width on arm64 but a different type, so keep the wide one here.
++        mach_vm_address_t address = 0;
 +        mach_vm_size_t length = 0;
-+        status = nm_v2_IOConnectMapMemory64(conn_, kScanoutType, mach_task_self(), &address, &length, 0x101u);
++        status = IOConnectMapMemory64(conn_, kScanoutType, mach_task_self(), &address, &length, 0x101u);
 +        if (status || !address || length < mode.bytes) return fail(3, status);
-+        scanout_.base = (void *)address;
++        scanout_.base = (void *)(uintptr_t)address;
 +        scanout_.bytes = (size_t)((mode.bytes + page - 1) & ~(page - 1));
 +        scanout_.stride = (size_t)mode.stride;
 +        scanout_.width = (uint32_t)mode.width;
@@ -244,7 +236,7 @@ the thread exists once, in the compositor.
 +                if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
 +            }
 +        }
-+        [source release];
++        // ARC owns this buffer; the blit only borrows it for the encode below.
 +        return result;
 +    }
 +    // The accelerator's externalMethod reads the real method from the first eight
@@ -256,8 +248,8 @@ the thread exists once, in the compositor.
 +        memcpy(input, header, sizeof header);
 +        if (inSize) memcpy(input + sizeof header, in, inSize);
 +        size_t outActual = outSize;
-+        const kern_return_t kr = nm_v2_IOConnectCallStructMethod(conn_, 0u, input, sizeof header + inSize,
-+                                                                 out, &outActual);
++        const kern_return_t kr = IOConnectCallStructMethod(conn_, 0u, input, sizeof header + inSize,
++                                                          out, &outActual);
 +        if (kr != KERN_SUCCESS) return (int)kr;
 +        if (outSize && outActual != outSize) return -1;
 +        return 0;
@@ -289,7 +281,7 @@ the thread exists once, in the compositor.
  // Adreno 750 shares a single FIFO CP ring across WindowServer and background Metal compute apps
  // (e.g. llama.cpp flash-attention dispatches or heavy game shader/scene batches that can exceed 5s).
  // A premature fence-wait timeout marks direct IOSurface ranges permanently faulted for the lifetime
-@@ -3129,6 +3363,17 @@
+@@ -3129,6 +3355,17 @@
      io_service_t _acceleratorPort;
      NMV2Lock _glSurfaceLock;
      io_connect_t _glSurfaceConnect;
@@ -307,7 +299,7 @@ the thread exists once, in the compositor.
      id _acceleratorService;
      __weak id _device;
      __weak id _deviceWrapper;
-@@ -3473,6 +3718,8 @@
+@@ -3473,6 +3710,8 @@
  - (void)_markDirectRootsCpuWrittenOverlappingRange:(const NMV2PhysRange &)range;
  - (void)_registerBufferVa:(uint64_t)gpuVa length:(uint64_t)length res:(const NmV2ResourceInfo &)res owner:(NMV2Buffer *)owner;
  - (void)_unregisterBufferVa:(uint64_t)gpuVa tokenId:(uint64_t)tokenId;
@@ -316,7 +308,7 @@ the thread exists once, in the compositor.
  @end
  
  // Serializes nm_air_compile() on the device's single NmAirCompiler. A cold compile takes tens to hundreds of
-@@ -3580,6 +3827,129 @@
+@@ -3580,6 +3819,131 @@
  }
  
  @implementation NMV2DeviceState
@@ -351,9 +343,12 @@ the thread exists once, in the compositor.
 +}
 +
 +static void *nm_v2_gop_thread(void *arg) {
-+    // The thread owns a reference to the state: the device can be released while
-+    // this thread is inside a 500 ms wait, and dealloc only raises _gopStop.
-+    NMV2DeviceState *st = (NMV2DeviceState *)arg;
++    // This file is built with ARC, so the thread does not own the state through a
++    // retain: _startGopScanout hands over a +1 reference with __bridge_retained and
++    // this function gives it back with __bridge_transfer, which ARC then releases at
++    // the end of the scope. dealloc only raises _gopStop, so the state cannot go
++    // away under a 500 ms wait.
++    NMV2DeviceState *st = (__bridge_transfer NMV2DeviceState *)arg;
 +    @autoreleasepool {
 +        // These frames are this thread's only work and must not wait behind the
 +        // launching apps' threads (the old driver's serveScanout raised its own QoS
@@ -369,8 +364,8 @@ the thread exists once, in the compositor.
 +        NMV2_LOCK(st) {
 +            device = st->_device;
 +        }
-+        // No early return below: the connect close and the [st release] at the end
-+        // of this function are the only ones, so every path must reach them.
++        // No early return below: the connect close at the end of this function is the
++        // only one, so every path must reach it.
 +        if (device && client.open(st->_gopConnect, device, &stats)) {
 +            st->_gopStep = 4;
 +            while (!__atomic_load_n(&st->_gopStop, __ATOMIC_ACQUIRE)) {
@@ -399,11 +394,8 @@ the thread exists once, in the compositor.
 +    const io_connect_t conn = st->_gopConnect;
 +    if (conn) {
 +        st->_gopConnect = 0;
-+        nm_v2_IOServiceClose(conn);
++        IOServiceClose(conn);
 +    }
-+    // Balances the retain in _startGopScanout; the state outlives this thread only
-+    // through this reference, so it is the last use.
-+    [st release];
 +    return nullptr;
 +}
 +
@@ -416,7 +408,7 @@ the thread exists once, in the compositor.
 +    io_connect_t conn = 0;
 +    // The hand-off open type: the driver marks this client hand-off only, so the
 +    // connection takes no GPU slot and needs no sandbox grant of its own.
-+    if (nm_v2_IOServiceOpen(_acceleratorPort, mach_task_self(), nm_gop::kHandoffOpenType, &conn) != KERN_SUCCESS ||
++    if (IOServiceOpen(_acceleratorPort, mach_task_self(), nm_gop::kHandoffOpenType, &conn) != KERN_SUCCESS ||
 +        !conn)
 +        return;
 +    _gopConnect = conn;
@@ -426,13 +418,15 @@ the thread exists once, in the compositor.
 +    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 +    pthread_attr_setstacksize(&attr, 1u << 20);
 +    pthread_t thread;
-+    // The thread releases this reference when it leaves (see nm_v2_gop_thread).
-+    [self retain];
-+    const bool started = pthread_create(&thread, &attr, nm_v2_gop_thread, self) == 0;
++    // ARC has no retain here: hand the thread a +1 reference and let it transfer it
++    // back on entry (see nm_v2_gop_thread). If the thread never starts, the
++    // matching transfer never happens, so undo the retain explicitly.
++    void *raw = (__bridge_retained void *)self;
++    const bool started = pthread_create(&thread, &attr, nm_v2_gop_thread, raw) == 0;
 +    pthread_attr_destroy(&attr);
 +    if (!started) {
-+        [self release];
-+        nm_v2_IOServiceClose(conn);
++        CFRelease(raw);
++        IOServiceClose(conn);
 +        _gopConnect = 0;
 +    }
 +}
@@ -446,7 +440,7 @@ the thread exists once, in the compositor.
  - (void)_registerBufferVa:(uint64_t)gpuVa length:(uint64_t)length res:(const NmV2ResourceInfo &)res owner:(NMV2Buffer *)owner {
      if (gpuVa == 0ULL || res.token_id == 0ULL || !owner) return;
      uint64_t effLen = length;
-@@ -8906,6 +9276,7 @@
+@@ -8906,6 +9270,7 @@
  }
  
  - (void)dealloc {
@@ -454,7 +448,7 @@ the thread exists once, in the compositor.
      if (_rtCompletionExecutor) {
          _rtCompletionExecutor->stop();
          _rtCompletionExecutor.reset();
-@@ -45263,6 +45634,7 @@
+@@ -45263,6 +45628,7 @@
      state->_device = deviceObj;
      objc_setAssociatedObject(deviceObj, &kNMV2DeviceStateKey, state,
                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
