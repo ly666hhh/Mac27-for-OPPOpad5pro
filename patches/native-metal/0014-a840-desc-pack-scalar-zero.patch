@@ -1,0 +1,280 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h b/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
+--- a/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
++++ b/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
+@@ -29,6 +29,21 @@
+ #define NM_A740_SLOT_ARGBUF_STRIDE           UINT32_C(32)
+ #define NM_A740_BINDLESS_ARGBUF_SLOT_COUNT   UINT32_C(1280) /* 256 + 32*32 slots */
+ #define NM_A740_BINDLESS_ARGBUF_TABLE_BYTES  UINT32_C(81920) /* 20 pages = 1280 * 64B */
++
++/* OPD2511 M3.13: bindless descriptor slots live in CPU-mapped write-combined GPU memory
++ * (VM_WIMG_WCOMB / Device-like ordering on non-Apple arm64).  A plain memset/memcpy of a
++ * 64-byte slot lets clang emit 128-bit vector stores (stur q0 / stp q0) at offsets
++ * 0x08/0x18/0x28 or 0x0c/0x1c/0x2c, which are not 16-byte aligned for a 64-byte-aligned
++ * slot and raise EXC_ARM_DA_ALIGN on Oryon (test44: nm_a740_pack_ubo_descriptor+76,
++ * stur q0,[x2,#0x28]).  Use naturally aligned 32-bit volatile scalar accesses instead. */
++static inline void nm_a740_zero_descriptor(uint32_t out_dwords[16]) {
++    volatile uint32_t *d = out_dwords;
++    for (unsigned i = 0; i < 16u; ++i) d[i] = 0u;
++}
++static inline void nm_a740_copy_descriptor(uint32_t dst[16], const uint32_t src[16]) {
++    volatile uint32_t *d = dst;
++    for (unsigned i = 0; i < 16u; ++i) d[i] = src[i];
++}
+ 
+ #define NM_A740_SLOT_BUFFER_BASE         UINT32_C(0)
+ #define NM_A740_SLOT_BUFFER_MAX          UINT32_C(31)
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -871,7 +871,7 @@
+         return NM_EMIT_ERR_INVALID_ALIGNMENT;
+     }
+ 
+-    std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++    nm_a740_zero_descriptor(out_dwords);
+ 
+     // OPD2511 M2.2: A8XX DESC_BUFFER layout (Mesa fdl6_buffer_view_init<A8XX>, fd6_view.cc:626-639).
+     // Keep the A740 storage policy (single FMT6_16_UINT descriptor, element count rounded up to a
+@@ -967,7 +967,7 @@
+     if (!out_dwords || gpu_va == 0 || size_bytes == 0 || size_bytes > UINT32_MAX) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+-    std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++    nm_a740_zero_descriptor(out_dwords);
+ 
+     // OPD2511 M2.2: A8XX R8_UINT 1D texture-buffer descriptor (A8XX_TEX_MEMOBJ DESC_BUFFER layout).
+     if (nm_is_adreno8xx(chip_id)) {
+@@ -1034,7 +1034,7 @@
+     if ((gpu_va & 0xFULL) != 0) {
+         return NM_EMIT_ERR_INVALID_ALIGNMENT;
+     }
+-    std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++    nm_a740_zero_descriptor(out_dwords);
+     // Match Mesa tu_descriptor_set.cc:1170-1186: A6XX_UBO_0/1 for bindless ldc.u/ldc.k (#203.1).
+     uint64_t vec4s = (size_bytes + 15ULL) / 16ULL;
+     if (vec4s > 0x7FFFULL) {
+@@ -1109,7 +1109,7 @@
+         if ((params->gpu_va % elem_size) != 0ULL) {
+             return NM_EMIT_ERR_INVALID_ALIGNMENT;
+         }
+-        std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++        nm_a740_zero_descriptor(out_dwords);
+         const enum a8xx_tex_swiz sx = map_a8xx_tex_swiz(swiz_x);
+         const enum a8xx_tex_swiz sy = map_a8xx_tex_swiz(swiz_y);
+         const enum a8xx_tex_swiz sz = map_a8xx_tex_swiz(swiz_z);
+@@ -1154,7 +1154,7 @@
+         }
+         const uint64_t base_iova = params->gpu_va & ~0x3FULL;
+         const uint32_t texel_offset = static_cast<uint32_t>((params->gpu_va & 0x3FULL) / elem_size);
+-        std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++        nm_a740_zero_descriptor(out_dwords);
+         out_dwords[0] =
+             A6XX_TEX_MEMOBJ_0_TILE_MODE(TILE6_LINEAR) |
+             (srgb ? A6XX_TEX_MEMOBJ_0_SRGB : 0u) |
+@@ -1422,7 +1422,7 @@
+         if (is_ycbcr_2plane) {
+             return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
+         }
+-        std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++        nm_a740_zero_descriptor(out_dwords);
+         const enum a8xx_tex_swiz sx = map_a8xx_tex_swiz(swiz_x);
+         const enum a8xx_tex_swiz sy = map_a8xx_tex_swiz(swiz_y);
+         const enum a8xx_tex_swiz sz = map_a8xx_tex_swiz(swiz_z);
+@@ -1522,7 +1522,7 @@
+         return NM_EMIT_OK;
+     }
+ 
+-    std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++    nm_a740_zero_descriptor(out_dwords);
+ 
+     // Match golden `05_ycbcr_video__pid661__sub1.txt:2610-2645` and Mesa `fd6_view.cc:252-339`.
+     uint32_t w0 =
+@@ -1652,7 +1652,7 @@
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+ 
+-    std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
++    nm_a740_zero_descriptor(out_dwords);
+ 
+     const enum a6xx_tex_aniso aniso = map_aniso(params->max_anisotropy);
+     const bool use_aniso = (aniso != A6XX_TEX_ANISO_1);
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -16471,7 +16471,7 @@
+ - (BOOL)_packA740Descriptor:(uint32_t[16])outDwords {
+     if (!outDwords || !_desc || _res.gpu_va == 0) return NO;
+     if (_cachedA740DescState.load(std::memory_order_acquire) == 2u && _cachedA740DescGpuVa == _res.gpu_va) {
+-        memcpy(outDwords, _cachedA740Descriptor, sizeof(_cachedA740Descriptor));
++        nm_a740_copy_descriptor(outDwords, _cachedA740Descriptor);
+         return YES;
+     }
+     NmA740TextureDescParams p{};
+@@ -16517,11 +16517,11 @@
+     uint8_t expected = 0u;
+     if (_cachedA740DescState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel,
+                                                      std::memory_order_relaxed)) {
+-        memcpy(_cachedA740Descriptor, localDesc, sizeof(localDesc));
++        nm_a740_copy_descriptor(_cachedA740Descriptor, localDesc);
+         _cachedA740DescGpuVa = _res.gpu_va;
+         _cachedA740DescState.store(2u, std::memory_order_release);
+     }
+-    memcpy(outDwords, localDesc, sizeof(localDesc));
++    nm_a740_copy_descriptor(outDwords, localDesc);
+     return YES;
+ }
+ - (void)dealloc {
+@@ -26416,18 +26416,17 @@
+                 }
+             }
+             if (va == 0ULL) {
+-                memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                nm_a740_zero_descriptor(dstDesc);
+                 continue;
+             }
+             if (p.isSsbo == 3u) {
+                 // v322: Promoted Tier-2 ArgBuf Texture: copy immutable 64B A6XX_TEX_CONST from _tier2TexHeap.
+                 const uint32_t texSlot = (uint32_t)va;
+                 if (va < 65536ULL && texSlot > 0u && tpSt && tpSt->_tier2TexHeap.cpu_ptr) {
+-                    memcpy(dstDesc,
+-                           (const uint8_t *)tpSt->_tier2TexHeap.cpu_ptr + (uint64_t)texSlot * 64ULL,
+-                           NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_copy_descriptor(dstDesc, reinterpret_cast<const uint32_t *>(
++                        (const uint8_t *)tpSt->_tier2TexHeap.cpu_ptr + (uint64_t)texSlot * 64ULL));
+                 } else {
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+                 continue;
+             }
+@@ -26435,11 +26434,10 @@
+                 // v322: Promoted Tier-2 ArgBuf Sampler: copy immutable 64B A6XX_TEX_SAMP from _tier2SmpHeap.
+                 const uint32_t smpSlot = (uint32_t)va;
+                 if (va < 4096ULL && smpSlot > 0u && tpSt && tpSt->_tier2SmpHeap.cpu_ptr) {
+-                    memcpy(dstDesc,
+-                           (const uint8_t *)tpSt->_tier2SmpHeap.cpu_ptr + (uint64_t)smpSlot * 64ULL,
+-                           NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_copy_descriptor(dstDesc, reinterpret_cast<const uint32_t *>(
++                        (const uint8_t *)tpSt->_tier2SmpHeap.cpu_ptr + (uint64_t)smpSlot * 64ULL));
+                 } else {
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+                 continue;
+             }
+@@ -26451,7 +26449,7 @@
+                             (unsigned long long)va, p.fieldOff, (unsigned)p.hasDyn,
+                             (unsigned)p.isSsbo, p.maxBytes);
+                 }
+-                memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                nm_a740_zero_descriptor(dstDesc);
+                 continue;
+             }
+             if (p.isSsbo == 2u) {
+@@ -26461,7 +26459,7 @@
+                 leaseTargetInBatch(patchBatch, live.res);
+                 const uint64_t remain = std::min<uint64_t>(live.remain, kMaxU8BufBytes);
+                 if (nm_a740_pack_buffer_u8_descriptor_for_chip(nm_v2_state_chip_id(_deviceState), va, remain, dstDesc) != NM_EMIT_OK) {
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+             } else if (p.isSsbo == 1u) {
+                 // Promoted read-only as=1 dynamic-index Tier-2 ArgBuf storage buffer: pack as
+@@ -26471,7 +26469,7 @@
+                     leaseTargetInBatch(patchBatch, live.res);
+                     const uint64_t remain = std::min<uint64_t>(live.remain, kMaxSsboBytes);
+                     if (nm_a740_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(_deviceState), va, remain, dstDesc) != NM_EMIT_OK) {
+-                        memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                        nm_a740_zero_descriptor(dstDesc);
+                     }
+                 } else {
+                     static std::atomic<uint32_t> sOddSsboWarns{0u};
+@@ -26479,7 +26477,7 @@
+                         fprintf(stderr, "[NM-V2 WARN] odd-aligned argbuf SSBO va=0x%llx off=%u dyn=%u\n",
+                                 (unsigned long long)va, p.fieldOff, (unsigned)p.hasDyn);
+                     }
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+             } else if ((va & 0xFULL) == 0ULL) {
+                 // Pack as hardware A6XX_UBO_0/1 clamped to min(live.remain, 524,272 B) so promoted
+@@ -26488,7 +26486,7 @@
+                 leaseTargetInBatch(patchBatch, live.res);
+                 const uint64_t uboBytes = std::min<uint64_t>(live.remain, kMaxUboBytes);
+                 if (nm_a740_pack_ubo_descriptor(va, uboBytes, dstDesc) != NM_EMIT_OK) {
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+             } else {
+                 // For 4B/8B-aligned Metal constant sub-allocations (`(va & 0xF) != 0`), minimally stage
+@@ -26504,7 +26502,7 @@
+                         fprintf(stderr, "[NM-V2 WARN] unaligned argbuf UBO stage failed va=0x%llx off=%u dyn=%u maxB=%u\n",
+                                 (unsigned long long)va, p.fieldOff, (unsigned)p.hasDyn, p.maxBytes);
+                     }
+-                    memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_zero_descriptor(dstDesc);
+                 }
+             }
+         }
+@@ -33085,14 +33083,13 @@
+             sm &= (sm - 1u);
+             __unsafe_unretained NMV2SamplerState *samp = _boundSamplers[s];
+             if (samp) {
+-                memcpy(slotPtr(_pipeline->_sampDescSlots[s]), samp->_a740Descriptor,
+-                       NM_A740_BINDLESS_DESC_BYTES);
++                nm_a740_copy_descriptor(slotPtr(_pipeline->_sampDescSlots[s]), samp->_a740Descriptor);
+             }
+         }
+         for (uint32_t i = 0; i < _pipeline->_inlineSamplerCount && i < kNMV2MaxInlineSamplers; ++i) {
+             const NMV2InlineSamplerSlot &is = _pipeline->_inlineSamplers[i];
+             if (is.slot < NM_A740_BINDLESS_SLOT_COUNT) {
+-                memcpy(slotPtr(is.slot), is.dwords, NM_A740_BINDLESS_DESC_BYTES);
++                nm_a740_copy_descriptor(slotPtr(is.slot), is.dwords);
+             }
+         }
+         if (_pipeline->_argbufTpPtrCount > 0u) {
+@@ -35310,7 +35307,7 @@
+                 if (tex->_cachedA740DescState.load(std::memory_order_acquire) == 2u &&
+                     tex->_cachedA740DescGpuVa == tex->_res.gpu_va &&
+                     tex->_res.gpu_va != 0ULL) {
+-                    memcpy(dstDesc, tex->_cachedA740Descriptor, sizeof(tex->_cachedA740Descriptor));
++                    nm_a740_copy_descriptor(dstDesc, tex->_cachedA740Descriptor);
+                     packedOk = YES;
+                 } else {
+                     packedOk = [tex _packA740Descriptor:dstDesc];
+@@ -35319,7 +35316,7 @@
+                     markWritten(tdSlot);
+                 } else {
+                     if (!zeroInitFull) {
+-                        memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
++                        nm_a740_zero_descriptor(dstDesc);
+                     }
+                     nm_v2_oslog_err("gfx.packTexDesc FAIL set=%u slot=%u fmt=%u mtlFmt=%lu type=%lu %lux%lu stride=%lu va=0x%llx lay=%u",
+                                     bindlessSlot, t, (unsigned)tex->_nmPixelFormat,
+@@ -35379,15 +35376,14 @@
+                     (samps && samps[s]) ? samps[s] : ((fallbackSamps && fallbackSamps[s]) ? fallbackSamps[s] : nil);
+                 if (samp) {
+                     const uint32_t sdSlot = sampDescSlots ? (uint32_t)sampDescSlots[s] : (uint32_t)(NM_A740_SLOT_SAMPLER_BASE + s);
+-                    memcpy(slotPtr(sdSlot), samp->_a740Descriptor,
+-                           NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_copy_descriptor(slotPtr(sdSlot), samp->_a740Descriptor);
+                     markWritten(sdSlot);
+                 }
+             }
+             for (uint32_t i = 0; i < inlineSampCount && i < kNMV2MaxInlineSamplers; ++i) {
+                 const NMV2InlineSamplerSlot &is = inlineSamps[i];
+                 if (is.slot < NM_A740_BINDLESS_SLOT_COUNT) {
+-                    memcpy(slotPtr(is.slot), is.dwords, NM_A740_BINDLESS_DESC_BYTES);
++                    nm_a740_copy_descriptor(slotPtr(is.slot), is.dwords);
+                     markWritten(is.slot);
+                 }
+             }
+@@ -35451,7 +35447,7 @@
+                         uninit &= (uninit - 1ULL);
+                         const uint32_t slotIdx = (w << 6u) | b;
+                         if ((size_t)slotIdx < totalSliceSlots) {
+-                            memset(slotPtr(slotIdx), 0, NM_A740_BINDLESS_DESC_BYTES);
++                            nm_a740_zero_descriptor(slotPtr(slotIdx));
+                         }
+                     }
+                 }
