@@ -1,0 +1,903 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -674,6 +674,11 @@
+     [[nodiscard]] bool hw_3d_init_emitted() const { return hw_3d_init_emitted_; }
+     [[nodiscard]] bool ccu_cntl_emitted() const { return ccu_cntl_emitted_; }
+     void mark_ccu_cntl_emitted() { ccu_cntl_emitted_ = true; }
++    // A8XX SYSMEM RB_CCU_CACHE_CNTL is programmed once per IB segment (Mesa tu_init_hw
++    // emit_rb_ccu_cntl(false)); re-writing it per render pass can discard unflushed CCU lines.
++    [[nodiscard]] bool sysmem_ccu_cache_cfg_emitted() const { return sysmem_ccu_cache_cfg_emitted_; }
++    void mark_sysmem_ccu_cache_cfg_emitted() { sysmem_ccu_cache_cfg_emitted_ = true; }
++    void clear_sysmem_ccu_cache_cfg_emitted() { sysmem_ccu_cache_cfg_emitted_ = false; }
+     [[nodiscard]] uint8_t sysmem_mrt_dirty_mask() const { return sysmem_mrt_dirty_mask_; }
+     void set_sysmem_mrt_dirty_mask(uint8_t mask) { sysmem_mrt_dirty_mask_ = mask; }
+     void reset_sysmem_mrt_dirty_mask() { sysmem_mrt_dirty_mask_ = 0xFFu; }
+@@ -780,6 +785,7 @@
+     bool segment_open_ = false;
+     bool hw_3d_init_emitted_ = false;
+     bool ccu_cntl_emitted_ = false;
++    bool sysmem_ccu_cache_cfg_emitted_ = false;
+     uint8_t sysmem_mrt_dirty_mask_ = 0xFFu;
+     bool sysmem_fast_chain_ = false;
+     uint32_t sysmem_fast_gras_sc_ = 0u;
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -699,6 +699,20 @@
+     }
+ }
+ 
++// Linear row-pitch alignment exponent relative to 64B (Mesa fd6_layout.c:186-216).
++// Non-explicit linear layouts align every mip line to 64 * cpp bytes (>= 16 pixels),
++// which is required by the 16x4 CP_BLIT / GMEM granularity; block-compressed formats keep
++// the 64B block-row alignment used by required_linear_bytes_per_row_msaa().
++uint32_t linear_pitchalign_rel(uint16_t fmt) {
++    uint32_t bw = 1u, bh = 1u;
++    tex_format_block_dims(fmt, bw, bh);
++    if (bw > 1u || bh > 1u) return 0u;
++    const uint32_t cpp = tex_format_block_bytes(fmt);
++    uint32_t rel = 0u;
++    while ((1u << rel) < cpp) ++rel;
++    return rel;
++}
++
+ } // namespace
+ 
+ extern "C" {
+@@ -721,17 +735,31 @@
+     std::memset(out_layout, 0, sizeof(*out_layout));
+ 
+     // Exact Mesa 85fda3b36405 fd6_layout.c & freedreno_layout.h `fdl_pitch`:
+-    // pitchalign_shift = 6 (64B), pitch0 = align(ceil(width0 / bw) * cpp, 64) (or caller pitch0_override),
+-    // pitch(L) = align(max(pitch0 >> L, 1), 64), last-level nblocksy aligned up to 4.
+-    constexpr uint32_t kPitchAlignShift = 6u;
+-    constexpr uint32_t kPitchAlign = 1u << kPitchAlignShift;
++    // non-explicit linear layouts align every mip line to 64 * cpp bytes (>= 16 pixels;
++    // block-compressed formats keep 64B block-row alignment), pitch0 =
++    // align(ceil(width0 / bw) * cpp, pitch_align) (or caller pitch0_override),
++    // pitch(L) = align(max(pitch0 >> L, 1), pitch_align), last-level nblocksy aligned to 4.
++    // Only mipmapped linear layouts need the 64*cpp mip-line alignment; single-mip
++    // descriptors keep the golden-validated 64B/0 encoding.
++    uint32_t pitchalign_rel = (mip_levels > 1u) ? linear_pitchalign_rel(pixel_format) : 0u;
++    if (pitch0_override != 0u) {
++        // A caller-supplied level-0 pitch (explicit IOSurface/buffer stride) may only
++        // guarantee a weaker alignment; never advertise more than the stride satisfies.
++        while (pitchalign_rel > 0u &&
++               (pitch0_override & ((64u << pitchalign_rel) - 1u)) != 0u) {
++            --pitchalign_rel;
++        }
++    }
++    const uint32_t kPitchAlignShift = 6u + pitchalign_rel;
++    const uint32_t kPitchAlign = 1u << kPitchAlignShift;
+     const uint64_t nblocksx0 = (static_cast<uint64_t>(width0) + bw - 1u) / bw;
+     const uint64_t raw_pitch0 = nblocksx0 * static_cast<uint64_t>(cpp);
+-    const uint64_t min_pitch0_64 = (raw_pitch0 + (kPitchAlign - 1u)) & ~static_cast<uint64_t>(kPitchAlign - 1u);
+-    if (min_pitch0_64 == 0 || min_pitch0_64 > 0x0FFFFFC0ULL) {
++    const uint64_t min_pitch0_aligned =
++        (raw_pitch0 + (kPitchAlign - 1u)) & ~static_cast<uint64_t>(kPitchAlign - 1u);
++    if (min_pitch0_aligned == 0 || min_pitch0_aligned > 0x0FFFFFC0ULL) {
+         return NM_EMIT_ERR_BOUNDS_OVERFLOW;
+     }
+-    uint32_t pitch0 = static_cast<uint32_t>(min_pitch0_64);
++    uint32_t pitch0 = static_cast<uint32_t>(min_pitch0_aligned);
+     if (pitch0_override != 0u) {
+         if ((pitch0_override & (kPitchAlign - 1u)) != 0u || pitch0_override < pitch0) {
+             return NM_EMIT_ERR_INVALID_ALIGNMENT;
+@@ -1353,6 +1381,15 @@
+             return tst;
+         }
+         pitchalign_rel = tiled.pitchalign_rel;
++    } else {
++        // Linear: match the alignment used by nm_a740_compute_linear_mip_layout_ex() and
++        // Mesa fd6_view.cc MIN_LINE_OFFSET = layout->pitchalign - 6, capped by the actual
++        // stride's alignment so explicit 64B-only IOSurface/buffer pitches stay legal.
++        pitchalign_rel = (mips > 1u) ? linear_pitchalign_rel(params->pixel_format) : 0u;
++        while (pitchalign_rel > 0u &&
++               (params->stride_bytes & ((64u << pitchalign_rel) - 1u)) != 0u) {
++            --pitchalign_rel;
++        }
+     }
+ 
+     const enum a6xx_tile_mode tile =
+@@ -1478,7 +1515,10 @@
+             uint32_t bw = 1u, bh = 1u;
+             tex_format_block_dims(params->pixel_format, bw, bh);
+             const uint32_t cpp = tex_format_block_bytes(params->pixel_format);
+-            const uint32_t pitch_align = is_tiled63 ? tiled.pitch_align_bytes : 64u;
++            const uint32_t lin_pitch_rel = (mips > 1u) ? linear_pitchalign_rel(params->pixel_format) : 0u;
++            const uint32_t pitch_align = is_tiled63
++                ? tiled.pitch_align_bytes
++                : (64u << lin_pitch_rel);
+             const uint32_t height_align = is_tiled63 ? tiled.height_align : 1u;
+             uint64_t min_3d_layer_size = 0, last_slice_size = array_pitch;
+             uint32_t prev_pitch = params->stride_bytes;
+@@ -1494,7 +1534,7 @@
+                 }
+                 const uint32_t pitch_l = is_tiled63
+                     ? (((std::max<uint32_t>(1u, params->stride_bytes >> lvl) + pitch_align - 1u) / pitch_align) * pitch_align)
+-                    : (((bx * cpp) + 63u) & ~63u);
++                    : ((((bx * cpp) + pitch_align - 1u) / pitch_align) * pitch_align);
+                 uint64_t s = 0;
+                 if (min_3d_layer_size != 0) {
+                     s = min_3d_layer_size;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -234,6 +234,7 @@
+     segment_open_ = false;
+     hw_3d_init_emitted_ = false;
+     ccu_cntl_emitted_ = false;
++    sysmem_ccu_cache_cfg_emitted_ = false;
+     sysmem_mrt_dirty_mask_ = 0xFFu;
+     sysmem_fast_chain_ = false;
+     sysmem_fast_gras_sc_ = 0u;
+@@ -322,6 +323,7 @@
+     segment_open_ = true;
+     hw_3d_init_emitted_ = false;
+     ccu_cntl_emitted_ = false;
++    sysmem_ccu_cache_cfg_emitted_ = false;
+     sysmem_mrt_dirty_mask_ = 0xFFu;
+     sysmem_fast_chain_ = false;
+     sysmem_fast_gras_sc_ = 0u;
+@@ -1705,22 +1707,29 @@
+     //     or before CCU invalidation while blit cache is dirty, and clean CCU Color on
+     //     BLIT -> DEPTH_STENCIL (since A2D CP_BLIT writes depth through CCU Color).
+     //  3. Clean source partition on cross-CCU Depth <-> Color (including merged COLOR|DEPTH) transitions.
++    // OPD2511 M4.2: A8XX always cleans a CCU partition before invalidating it, even when
++    // dirty-domain tracking believes it is clean (Mesa tu6_emit_flushes(): invalidating a CCU
++    // partition while it still holds dirty lines does not work; scoped to A8XX here to leave
++    // the validated A740/A750 packet streams unchanged).
++    const bool force_clean_before_ccu_inv = is_a8xx();
+     const bool want_ccu_clean_color =
+-        eff_clean_ccu && has_dirty_ccu_color && !barrier_ccu_flushed_ &&
+-        (!fast_ccu ||
+-         is_explicit_untracked ||
+-         color_multi_mrt_incoherent ||
+-         (dst_has_non_ccu_color &&
+-          (src_stages == 0u || (src_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u)) ||
+-         ccu_inv_color_needed ||
+-         (ccu_inv_depth_needed && (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u)));
++        (force_clean_before_ccu_inv && ccu_inv_color_needed) ||
++        (eff_clean_ccu && has_dirty_ccu_color && !barrier_ccu_flushed_ &&
++         (!fast_ccu ||
++          is_explicit_untracked ||
++          color_multi_mrt_incoherent ||
++          (dst_has_non_ccu_color &&
++           (src_stages == 0u || (src_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u)) ||
++          ccu_inv_color_needed ||
++          (ccu_inv_depth_needed && (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u))));
+     const bool want_ccu_clean_depth =
+-        eff_clean_ccu && has_dirty_ccu_depth && !barrier_ccu_flushed_ &&
+-        (!fast_ccu ||
+-         is_explicit_untracked ||
+-         (dst_has_non_ccu_depth &&
+-          (src_stages == 0u || (src_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u)) ||
+-         ccu_inv_depth_needed);
++        (force_clean_before_ccu_inv && ccu_inv_depth_needed) ||
++        (eff_clean_ccu && has_dirty_ccu_depth && !barrier_ccu_flushed_ &&
++         (!fast_ccu ||
++          is_explicit_untracked ||
++          (dst_has_non_ccu_depth &&
++           (src_stages == 0u || (src_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u)) ||
++          ccu_inv_depth_needed));
+     const bool want_ccu_clean_blit =
+         eff_clean_ccu && has_dirty_blit && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+@@ -2282,8 +2291,16 @@
+     // 2. Drain any pending CP_MEM_WRITE/CP_MEMCPY/CP_REG_TO_MEM/LRZ_FLUSH before fence IRQ.
+     // 3. Emit ZERO CACHE_FLUSH7 / CACHE_INVALIDATE7 / CCU_INVALIDATE_* (and ZERO packets on
+     //    pure-compute submits!) — kernel epilogue CACHE_CLEAN (0x31) drains UCHE in-order!
+-    const bool dirty_ccu_color = ((dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u) && !barrier_ccu_flushed_;
+-    const bool dirty_ccu_depth = ((dirty_domains_ & NM_DIRTY_CCU_DEPTH) != 0u) && !barrier_ccu_flushed_;
++    // OPD2511 M4.2: A8XX always flushes both CCU partitions before NativeAdrenoRing's
++    // epilogue CCU_INVALIDATE_DEPTH/COLOR discards them. Dirty-domain tracking can miss
++    // legacy/A2D/async paths, and losing even one 64-line CCU tile leaves transparent holes
++    // in a WindowServer backing-store IOSurface (observed as missing ScrollView columns and
++    // Dock glass). Matches Mesa tu_EndCommandBuffer's unconditional CCU_CLEAN_COLOR/DEPTH.
++    const bool force_ccu_clean = is_a8xx();
++    const bool dirty_ccu_color = force_ccu_clean ||
++        (((dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u) && !barrier_ccu_flushed_);
++    const bool dirty_ccu_depth = force_ccu_clean ||
++        (((dirty_domains_ & NM_DIRTY_CCU_DEPTH) != 0u) && !barrier_ccu_flushed_);
+     const bool dirty_blit = ((dirty_domains_ & NM_DIRTY_BLIT_CACHE) != 0u) && !barrier_ccu_flushed_;
+     const bool need_ccu_clean = dirty_ccu_color || dirty_ccu_depth || dirty_blit;
+     const bool need_cp_wait = ((dirty_domains_ & NM_DIRTY_CP_MEM_WRITE) != 0u) || seg_had_cp_reg_to_mem_;
+@@ -2703,6 +2720,18 @@
+         // (emit_vpc_attr_buf<A8XX>, tu_cmd_buffer.cc:2469).
+         st = emit_reg32(SP_ALPHA_TEST_CNTL(A8XX, .alpha_test = false));
+         if (st != NM_EMIT_OK) return st;
++        // OPD2511 M4.2: program the SYSMEM CCU partition once per segment exactly like Mesa
++        // tu_init_hw -> emit_rb_ccu_cntl(false) (18 MiB GMEM, 6 CCU: color 0xFF0000 FULL,
++        // depth 0xED0000 THREE_QUARTER). Rewriting it per render pass discards unflushed CCU
++        // lines from the previous pass and leaves transparent holes in the render target.
++        const auto ccu_sys = RB_CCU_CACHE_CNTL(A8XX,
++            .depth_cache_size = CCU_CACHE_SIZE_THREE_QUARTER,
++            .depth_offset = 0xED0000u,
++            .color_cache_size = CCU_CACHE_SIZE_FULL,
++            .color_offset = 0xFF0000u);
++        st = emit_reg32(ccu_sys);
++        if (st != NM_EMIT_OK) return st;
++        mark_sysmem_ccu_cache_cfg_emitted();
+         st = emit_a750_vpc_attr_buf(false, true);
+         if (st != NM_EMIT_OK) return st;
+     }
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -761,6 +761,14 @@
+     }
+ 
+     const uint32_t samples = pl.sample_count ? pl.sample_count : 1u;
++    // Linear attachment layer stride is 4 KiB-aligned by the texture allocators
++    // (newLinearTextureWithDescriptor sliceStride / mip layout layer_size_bytes), matching
++    // Mesa fdl_layer_stride(layout, level) for layer_first layouts.
++    const auto linear_array_pitch = [](uint32_t stride, uint32_t height) -> uint32_t {
++        const uint64_t raw = static_cast<uint64_t>(stride) * static_cast<uint64_t>(height);
++        const uint64_t aligned = (raw + 4095ULL) & ~4095ULL;
++        return static_cast<uint32_t>(std::min<uint64_t>(aligned, UINT32_MAX));
++    };
+     bool msaa_disable = true;
+     const auto hw_samples = map_samples(samples, msaa_disable);
+ 
+@@ -1438,7 +1446,7 @@
+             ? color_ubwc[0].pixel_layer_size
+             : (att0.layout == NM_LAYOUT_TILED_6_3
+                 ? (att0.array_pitch_bytes ? att0.array_pitch_bytes : color_tiled[0].layer_size)
+-                : (att0.array_pitch_bytes ? att0.array_pitch_bytes : (att0.stride_bytes * att0.height)));
++                : (att0.array_pitch_bytes ? att0.array_pitch_bytes : linear_array_pitch(att0.stride_bytes, att0.height)));
+         const auto apitch0 = A6XX_RB_MRT_ARRAY_PITCH(0, .rb_mrt_array_pitch = arr_pitch0);
+         const auto base0 = pack_A6XX_RB_MRT_BASE(0, {.qword = pixel_va0});
+         const auto gmem0 = A6XX_RB_MRT_BASE_GMEM(0, .dword = 0);
+@@ -1647,8 +1655,36 @@
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(clear_tgt);
+     if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(ccu_cache);
+-    if (st != NM_EMIT_OK) return st;
++    // OPD2511 M4.2: A8XX programs RB_CCU_CACHE_CNTL once per segment in
++    // ensure_a740_3d_static_init() (Mesa tu_init_hw -> emit_rb_ccu_cntl(false)). Re-writing it
++    // on every sysmem pass can discard dirty CCU lines left by the previous pass, producing
++    // transparent holes in the render target. Only emit it here if static init did not run;
++    // in that case flush+invalidate CCU first (Mesa tu_emit_cache_flush_ccu state change).
++    if (!writer.is_a8xx() || !writer.sysmem_ccu_cache_cfg_emitted()) {
++        if (writer.is_a8xx()) {
++            const auto emit_ccu_ev = [&](enum vgt_event_type ev) -> NmEmitStatus {
++                const auto ev0 = CP_EVENT_WRITE7_0(
++                    .event = ev, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);
++                const uint32_t w0 = static_cast<uint32_t>(ev0.value);
++                return writer.emit_pkt7(CP_EVENT_WRITE7, &w0, 1);
++            };
++            st = emit_ccu_ev(CCU_CLEAN_COLOR);
++            if (st != NM_EMIT_OK) return st;
++            st = emit_ccu_ev(CCU_CLEAN_DEPTH);
++            if (st != NM_EMIT_OK) return st;
++            st = emit_ccu_ev(CCU_INVALIDATE_COLOR);
++            if (st != NM_EMIT_OK) return st;
++            st = emit_ccu_ev(CCU_INVALIDATE_DEPTH);
++            if (st != NM_EMIT_OK) return st;
++            st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++            if (st != NM_EMIT_OK) return st;
++            st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++            if (st != NM_EMIT_OK) return st;
++        }
++        st = writer.emit_reg32(ccu_cache);
++        if (st != NM_EMIT_OK) return st;
++        if (writer.is_a8xx()) writer.mark_sysmem_ccu_cache_cfg_emitted();
++    }
+     st = writer.emit_a750_vpc_attr_buf(false);
+     if (st != NM_EMIT_OK) return st;
+ 
+@@ -2019,7 +2055,7 @@
+                 ? color_ubwc[i].pixel_layer_size
+                 : (att.layout == NM_LAYOUT_TILED_6_3
+                     ? (att.array_pitch_bytes ? att.array_pitch_bytes : color_tiled[i].layer_size)
+-                    : (att.array_pitch_bytes ? att.array_pitch_bytes : (att.stride_bytes * att.height)));
++                    : (att.array_pitch_bytes ? att.array_pitch_bytes : linear_array_pitch(att.stride_bytes, att.height)));
+             const auto apitch = A6XX_RB_MRT_ARRAY_PITCH(i, .rb_mrt_array_pitch = arr_pitch);
+             const auto base = pack_A6XX_RB_MRT_BASE(i, {.qword = pixel_va});
+             const auto gmem = A6XX_RB_MRT_BASE_GMEM(i, .dword = 0);
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1774,6 +1774,7 @@
+               );
+         st = writer.emit_reg32(ccu_cache);
+         if (st != NM_EMIT_OK) return st;
++        writer.clear_sysmem_ccu_cache_cfg_emitted();
+     }
+ 
+     // Under Adreno 750 Concurrent Binning, switch to BOTH threads AFTER BR-only CCU setup so
+@@ -3637,15 +3638,23 @@
+ 
+     // 3. Restore canonical SYSMEM bin/window/CCU state so any subsequent Sysmem pass or A2D blit
+     //    never inherits stale GMEM tile offsets or BINW/BINH.
+-    // OPD2511 M2.4: A8XX RB_CCU_CACHE_CNTL uses the shr12 offset layout (a6xx.xml:2676).
+-    const auto ccu_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CCU_CACHE_CNTL,
+-        .depth_offset_hi = 0,
+-        .color_offset_hi = 0,
+-        .depth_cache_size = CCU_CACHE_SIZE_FULL,
+-        .depth_offset = 0,
+-        .color_cache_size = CCU_CACHE_SIZE_FULL,
+-        .color_offset = 0x180000u,
+-    );
++    // OPD2511 M2.4/M4.2: A8XX RB_CCU_CACHE_CNTL uses the shr12 offset layout (a6xx.xml:2676)
++    // and the 18 MiB GMEM / 6 CCU SYSMEM partition (color 0xFF0000 FULL, depth 0xED0000
++    // THREE_QUARTER, fd6_gmem_cache.h). The old A7XX field values were ignored by the A8XX
++    // packer and restored a bogus color offset of 0x180000.
++    const auto ccu_sys = writer.is_a8xx()
++        ? RB_CCU_CACHE_CNTL(A8XX,
++              .depth_cache_size = CCU_CACHE_SIZE_THREE_QUARTER,
++              .depth_offset = 0xED0000u,
++              .color_cache_size = CCU_CACHE_SIZE_FULL,
++              .color_offset = 0xFF0000u)
++        : RB_CCU_CACHE_CNTL(A7XX,
++              .depth_offset_hi = 0,
++              .color_offset_hi = 0,
++              .depth_cache_size = CCU_CACHE_SIZE_FULL,
++              .depth_offset = 0,
++              .color_cache_size = CCU_CACHE_SIZE_FULL,
++              .color_offset = 0x180000u);
+     const auto buf_sys = RB_BUFFER_CNTL(
+         A7XX,
+         .z_sysmem = true,
+@@ -3683,6 +3692,7 @@
+ 
+     st = writer.emit_reg32(ccu_sys);
+     if (st != NM_EMIT_OK) return st;
++    if (writer.is_a8xx()) writer.mark_sysmem_ccu_cache_cfg_emitted();
+     st = writer.emit_a750_vpc_attr_buf(false);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(buf_sys);
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -2896,11 +2896,11 @@
+     // 1. Layer 6: Exact A740 Linear Mipmap Layout + Texture Swizzle & min_lod_clamp Descriptor Packing
+     NmA740LinearMipLayout mip_lay{};
+     assert(nm_a740_compute_linear_mip_layout(256, 128, NM_FMT_BGRA8_UNORM, 4, 2, &mip_lay) == NM_EMIT_OK);
+-    assert(mip_lay.cpp == 4u && mip_lay.pitchalign_shift == 6u);
++    assert(mip_lay.cpp == 4u && mip_lay.pitchalign_shift == 8u);
+     assert(mip_lay.level_pitch[0] == 1024u);
+     assert(mip_lay.level_pitch[1] == 512u);
+     assert(mip_lay.level_pitch[2] == 256u);
+-    assert(mip_lay.level_pitch[3] == 128u);
++    assert(mip_lay.level_pitch[3] == 256u);
+     assert(mip_lay.level_offset[0] == 0u && mip_lay.level_offset[1] == 1024u * 128u);
+     assert((mip_lay.layer_size_bytes & 0xFFFu) == 0u);
+     assert(mip_lay.total_bo_bytes == static_cast<uint64_t>(mip_lay.layer_size_bytes) * 2ULL);
+@@ -2987,7 +2987,7 @@
+     mip_pl.layout = NM_LAYOUT_LINEAR;
+     mip_pl.mip_levels = 4;
+     mip_pl.array_layers = 2;
+-    mip_pl.pitchalign_shift = 6;
++    mip_pl.pitchalign_shift = 8;
+     auto [mip_off, mip_sz] = push_bytes(&mip_pl, sizeof(mip_pl));
+ 
+     // Multi-MRT 4x GMEM render pass
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "native_metal/command_batch.h"
++#include "native_metal/fence_contract.h"
+ #include "pm4_a740/ib_writer.hpp"
+ #include "pm4_a740/descriptors_a740.h"
+ #include "pm4_a740/pm4_a740_cabi.h"
+@@ -443,6 +444,118 @@
+                 expect840[1] & 0x1FFFFu, expect840[2]);
+ }
+ 
++static void test_m42_mip_pitch_and_ccu() {
++    // 1. Mipmapped linear RGBA16F: 64*cpp (512B) mip-line alignment; descriptor encodes
++    //    MIN_LINE_OFFSET=3 (Mesa fd6_view.cc: layout->pitchalign - 6 = 9 - 6) and pitch*8 bits.
++    NmA740LinearMipLayout ml{};
++    assert(nm_a740_compute_linear_mip_layout(1200, 600, NM_FMT_RGBA16_FLOAT, 4, 1, &ml) == NM_EMIT_OK);
++    assert(ml.pitchalign_shift == 9u);
++    assert(ml.level_pitch[0] == 9728u);
++    assert(ml.level_pitch[1] == 5120u);
++    assert(ml.level_pitch[2] == 2560u);
++    assert(ml.level_pitch[3] == 1536u);
++    NmA740TextureDescParams tp{};
++    tp.gpu_va = 0x0000000120000000ULL;
++    tp.width = 1200;
++    tp.height = 600;
++    tp.depth_or_layers = 1;
++    tp.stride_bytes = ml.level_pitch[0];
++    tp.mip_levels = 4;
++    tp.sample_count = 1;
++    tp.pixel_format = NM_FMT_RGBA16_FLOAT;
++    tp.layout = NM_LAYOUT_LINEAR;
++    tp.tex_type = NM_A740_TEX_2D;
++    uint32_t d840[16]{}, d740[16]{};
++    assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &tp, nullptr, 0.0f, d840) == NM_EMIT_OK);
++    assert(d840[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(9728u * 8u) |
++                       A8XX_TEX_MEMOBJ_6_MIN_LINE_OFFSET(3u) |
++                       A8XX_TEX_MEMOBJ_6_MIPLVLS(3u)));
++    assert(nm_a740_pack_texture_descriptor_ex(&tp, nullptr, 0.0f, d740) == NM_EMIT_OK);
++    assert(((d740[2] & A6XX_TEX_MEMOBJ_2_PITCHALIGN__MASK) >> A6XX_TEX_MEMOBJ_2_PITCHALIGN__SHIFT) == 3u);
++    // Single-mip linear keeps the golden-compatible 64B/0 encoding.
++    tp.mip_levels = 1;
++    assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &tp, nullptr, 0.0f, d840) == NM_EMIT_OK);
++    assert(d840[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(9728u * 8u) |
++                       A8XX_TEX_MEMOBJ_6_MIPLVLS(0u)));
++
++    // 2. A8XX SYSMEM RB_CCU_CACHE_CNTL is programmed once per segment (static init), not per
++    //    render pass; submit_end_sync cleans both CCU partitions; barrier cleans before invalidating.
++    nm::pm4::IbLimits lim{};
++    lim.chip_id = NM_ADRENO840_CHIP_ID;
++    lim.max_dwords_per_ib = 16384;
++    lim.max_bo_refs_per_ib = 64;
++    lim.max_relocs_per_ib = 64;
++    lim.max_segments = 4;
++    lim.emit_ib1_preamble = true;
++    nm::pm4::IbWriter cw(lim);
++    assert(cw.ensure_budget(8192, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++    NmRenderPassBeginPayload rp{};
++    rp.render_mode = NM_RENDER_MODE_SYSMEM;
++    rp.color_count = 1;
++    rp.has_depth_stencil = 0;
++    rp.sample_count = 1;
++    rp.render_width = 64;
++    rp.render_height = 64;
++    rp.colors[0].va = 0x0000000108000000ULL;
++    rp.colors[0].size_bytes = 16384;
++    rp.colors[0].width = 64;
++    rp.colors[0].height = 64;
++    rp.colors[0].stride_bytes = 256;
++    rp.colors[0].array_pitch_bytes = 16384;
++    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++    rp.colors[0].layout = NM_LAYOUT_LINEAR;
++    rp.colors[0].load_action = NM_LOAD_ACTION_LOAD;
++    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++    for (int i = 0; i < 2; ++i) {
++        assert(nm::pm4::emit_sysmem_render_pass_begin_mrt(cw, rp, nullptr, 0u, false) == NM_EMIT_OK);
++        assert(nm::pm4::emit_sysmem_render_pass_end(cw) == NM_EMIT_OK);
++        cw.invalidate_sysmem_fast_chain();
++    }
++    cw.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR);
++    assert(cw.emit_a740_barrier_ex(true, true, true, NM_STAGE_COMPUTE, NM_STAGE_COLOR_OUTPUT, 0u) == NM_EMIT_OK);
++    nm::pm4::SegmentedBatch out{};
++    assert(cw.finish(out) == NM_EMIT_OK);
++    unsigned ccu_cfg = 0, clean_color = 0, clean_depth = 0, inv_color = 0;
++    std::vector<uint32_t> ev_seq;
++    for (size_t i = 0; i < out.words.size();) {
++        const uint32_t h = out.words[i++];
++        const uint32_t type = h >> 28u;
++        if (type == 4u) {
++            const uint32_t reg = (h >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = h & 0x7Fu;
++            for (uint32_t k = 0; k < cnt; ++k) {
++                if (reg + k == 0x88e5u) ++ccu_cfg;
++            }
++            i += cnt;
++        } else if (type == 7u) {
++            const uint32_t op = (h >> 16u) & 0x7Fu;
++            const uint32_t cnt = h & 0x7FFFu;
++            if (op == 0x46u && cnt >= 1u) {
++                const uint32_t ev = out.words[i] & 0xFFu;
++                ev_seq.push_back(ev);
++                if (ev == 0x21u) ++clean_color;
++                if (ev == 0x20u) ++clean_depth;
++                if (ev == 0x19u) ++inv_color;
++            }
++            i += cnt;
++        } else {
++            break;
++        }
++    }
++    assert(ccu_cfg == 1u);
++    assert(clean_color >= 2u && clean_depth >= 1u && inv_color >= 1u);
++    size_t last_inv = ev_seq.size();
++    for (size_t i = 0; i < ev_seq.size(); ++i) {
++        if (ev_seq[i] == 0x19u) last_inv = i;
++    }
++    bool clean_before_inv = false;
++    for (size_t i = 0; i < last_inv; ++i) {
++        if (ev_seq[i] == 0x21u) clean_before_inv = true;
++    }
++    assert(clean_before_inv);
++    std::printf("PASS: M4.2 mip pitch alignment + A8XX CCU config-once/clean-before-invalidate/submit-end-clean\n");
++}
++
+ int main(int argc, char **argv) {
+     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
+     NmA740SamplerDescParams sp{};
+@@ -496,6 +609,8 @@
+     assert((td840[3] & 0xFFu) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_8_8_8_8_UNORM));
+     assert(td840[4] == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR));
+     // OPD2511 M2.3: A8XX TEX_LINE_OFFSET is in BITS (Mesa fd6_view.cc:365 pitch*8), not bytes.
++    // M4.2: single-mip linear descriptors keep MIN_LINE_OFFSET=0; mipmapped linear
++    // descriptors encode the 64*cpp mip-line alignment (tested below).
+     assert(td840[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(2048u * 8u) |
+                         A8XX_TEX_MEMOBJ_6_MIPLVLS(0u)));
+     assert(td840[9] == A8XX_TEX_MEMOBJ_9_MIN_LOD_CLAMP(1.5f));
+@@ -1200,5 +1315,6 @@
+     std::printf("PASS: A840 M2.7 descriptors + Sysmem3D/Clear/Compute + A8XX shader/bindless/bin-size/A2D/RB-CCU/magic-regs/offset-audit/PSO-SDS-chip-id state (words=%zu, A8XX regs checked=%u, CP_PROTECT hits=%u)\n",
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     test_m210_sysmem_fb_fetch_packs_a8xx();
++    test_m42_mip_pitch_and_ccu();
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -10396,6 +10396,7 @@
+     BOOL _pinnedParentBuffer;
+     BOOL _pinnedParentTexture;
+     uint64_t _cachedA740DescGpuVa;
++    uint64_t _cachedA740DescKey;
+     // 0 = empty, 1 = being published, 2 = ready. Readers acquire on 2; the one publisher releases
+     // after the descriptor words and VA are written, so no thread copies a half-written descriptor.
+     std::atomic<uint8_t> _cachedA740DescState;
+@@ -10419,6 +10420,46 @@
+     if (!tex) return 1u;
+     if (tex->_hwSampleCount != 0u) return tex->_hwSampleCount;
+     return (tex->_desc && tex->_desc.sampleCount) ? (uint32_t)tex->_desc.sampleCount : 1u;
++}
++
++// OPD2511 M4.2: full descriptor-input fingerprint. The old cache key only checked _res.gpu_va,
++// so a VA reuse or any stride/format/mip/layer/swizzle mutation could keep sampling with a stale
++// descriptor. Mix every input consumed by _packA740Descriptor (and the small-half fixup).
++static inline uint64_t nm_v2_a740_desc_key(const NMV2Texture *t) {
++    uint64_t h = 1469598103934665603ULL;
++    const auto mix = [&h](uint64_t v) {
++        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
++    };
++    mix(t->_res.gpu_va);
++    mix(t->_plane1Res.gpu_va);
++    mix(t->_desc ? (uint64_t)t->_desc.width : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.height : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.depth : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.arrayLength : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.mipmapLevelCount : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.textureType : 0ULL);
++    mix(t->_desc ? (uint64_t)t->_desc.sampleCount : 0ULL);
++    mix(t->_hwDescWidth);
++    mix(t->_hwDescHeight);
++    mix(t->_hwDescStride);
++    mix(t->_hwDescMips);
++    mix(t->_bytesPerRow);
++    mix(t->_plane1BytesPerRow);
++    mix(t->_layerSizeBytes);
++    mix(t->_nmPixelFormat);
++    mix(t->_layout);
++    mix(t->_hwSampleCount);
++    mix(t->_ubwcFlagVa);
++    mix(t->_ubwcFlagPitch);
++    mix(t->_ubwcFlagArrayPitch);
++    mix(t->_ubwcPixelVa);
++    const uint32_t swiz = (uint32_t)t->_swizzle[0] | ((uint32_t)t->_swizzle[1] << 8) |
++                          ((uint32_t)t->_swizzle[2] << 16) | ((uint32_t)t->_swizzle[3] << 24);
++    mix(swiz);
++    uint32_t lodBits = 0u;
++    memcpy(&lodBits, &t->_minLodClamp, sizeof(lodBits));
++    mix(lodBits);
++    return h;
+ }
+ 
+ @interface NMV2Heap : NMV2Object <MTLHeap> {
+@@ -14747,6 +14788,7 @@
+         _ownedPoolAllocBytes = 0ULL;
+         oldSlot = __atomic_exchange_n(&_tier2TexSlot, 0u, __ATOMIC_ACQ_REL);
+         _cachedA740DescGpuVa = 0ULL;
++        _cachedA740DescKey = 0ULL;
+         _cachedA740DescState.store(0u, std::memory_order_release);
+         _backingPurged = YES;
+         _purgeableState = MTLPurgeableStateEmpty;
+@@ -14793,6 +14835,7 @@
+             }
+             oldSlot = __atomic_exchange_n(&_tier2TexSlot, 0u, __ATOMIC_ACQ_REL);
+             _cachedA740DescGpuVa = 0ULL;
++            _cachedA740DescKey = 0ULL;
+             _cachedA740DescState.store(0u, std::memory_order_release);
+             _backingPurged = YES;
+             _purgeableState = MTLPurgeableStateEmpty;
+@@ -14910,6 +14953,7 @@
+                                 _backingPurged = NO;
+                                 _purgeableState = MTLPurgeableStateNonVolatile;
+                                 _cachedA740DescGpuVa = 0ULL;
++                                _cachedA740DescKey = 0ULL;
+                                 _cachedA740DescState.store(0u, std::memory_order_release);
+                                 _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
+                                 restored = YES;
+@@ -16470,7 +16514,9 @@
+ }
+ - (BOOL)_packA740Descriptor:(uint32_t[16])outDwords {
+     if (!outDwords || !_desc || _res.gpu_va == 0) return NO;
+-    if (_cachedA740DescState.load(std::memory_order_acquire) == 2u && _cachedA740DescGpuVa == _res.gpu_va) {
++    const uint64_t descKey = nm_v2_a740_desc_key(self);
++    const uint8_t cacheState = _cachedA740DescState.load(std::memory_order_acquire);
++    if (cacheState == 2u && _cachedA740DescKey == descKey) {
+         nm_a740_copy_descriptor(outDwords, _cachedA740Descriptor);
+         return YES;
+     }
+@@ -16514,11 +16560,15 @@
+         return NO;
+     }
+     nm_v2_note_small_half_view(&p, localDesc);  // OPD2511 M2.12: no-op unless small half-float
+-    uint8_t expected = 0u;
+-    if (_cachedA740DescState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel,
++    // Publish the cache if it is empty or holds a stale key (e.g. VA reuse / stride change).
++    // A concurrent publisher (state 1) wins; we still return our freshly packed localDesc.
++    uint8_t expected = cacheState;
++    if (cacheState != 1u &&
++        _cachedA740DescState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel,
+                                                      std::memory_order_relaxed)) {
+         nm_a740_copy_descriptor(_cachedA740Descriptor, localDesc);
+         _cachedA740DescGpuVa = _res.gpu_va;
++        _cachedA740DescKey = descKey;
+         _cachedA740DescState.store(2u, std::memory_order_release);
+     }
+     nm_a740_copy_descriptor(outDwords, localDesc);
+@@ -16863,7 +16913,14 @@
+     const uint32_t bw = nm_v2_block_width(fmt);
+     const uint32_t bh = nm_v2_block_height(fmt);
+     if (bpp == 0) return NO;
++    uint32_t pitchalign_rel = 0u;
++    if (mips > 1 && !(bw > 1u || bh > 1u)) {
++        while ((1u << pitchalign_rel) < bpp) ++pitchalign_rel;
++    }
++    const uint32_t pitch_align = 64u << pitchalign_rel;
+     NmV2LinearMipLayout ml{};
++    ml.cpp = bpp;
++    ml.pitchalign_shift = 6u + pitchalign_rel;
+     ml.mip_levels = (uint32_t)mips;
+     ml.array_layers = 1u;
+     const NSUInteger depth0 = desc.depth ? desc.depth : 1u;
+@@ -16879,7 +16936,7 @@
+         if (l == mips - 1u) {
+             by = (by + 3u) & ~3u;
+         }
+-        const uint32_t pitch = ((bx * bpp) + 63u) & ~63u;
++        const uint32_t pitch = (((bx * bpp) + pitch_align - 1u) / pitch_align) * pitch_align;
+         uint64_t sliceBytes = (uint64_t)by * (uint64_t)pitch;
+         if (l == 0) {
+             sliceBytes = (sliceBytes + 4095ULL) & ~4095ULL;
+@@ -27403,6 +27460,7 @@
+             baseTex->_hwSampleCount = 1u;
+             baseTex->_physRange = compPhysRange;
+             baseTex->_bytesPerImage = (NSUInteger)ubwcLayout.total_bo_bytes;
++            baseTex->_cachedA740DescKey = 0ULL;
+             baseTex->_cachedA740DescState.store(0u, std::memory_order_release);
+             const uint32_t oldBaseSlot = __atomic_exchange_n(&baseTex->_tier2TexSlot, 0u, __ATOMIC_ACQ_REL);
+             if (oldBaseSlot != 0u) [st _freeTier2TexSlot:oldBaseSlot];
+@@ -27433,6 +27491,7 @@
+                 tex->_hwSampleCount = 1u;
+                 tex->_physRange = baseTex->_physRange;
+                 tex->_bytesPerImage = baseTex->_bytesPerImage;
++                tex->_cachedA740DescKey = 0ULL;
+                 tex->_cachedA740DescState.store(0u, std::memory_order_release);
+                 const uint32_t oldChildSlot = __atomic_exchange_n(&tex->_tier2TexSlot, 0u, __ATOMIC_ACQ_REL);
+                 if (oldChildSlot != 0u) [st _freeTier2TexSlot:oldChildSlot];
+@@ -35305,8 +35364,8 @@
+                 uint32_t *dstDesc = slotPtr(tdSlot);
+                 BOOL packedOk = NO;
+                 if (tex->_cachedA740DescState.load(std::memory_order_acquire) == 2u &&
+-                    tex->_cachedA740DescGpuVa == tex->_res.gpu_va &&
+-                    tex->_res.gpu_va != 0ULL) {
++                    tex->_res.gpu_va != 0ULL &&
++                    tex->_cachedA740DescKey == nm_v2_a740_desc_key(tex)) {
+                     nm_a740_copy_descriptor(dstDesc, tex->_cachedA740Descriptor);
+                     packedOk = YES;
+                 } else {
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -607,21 +607,36 @@
+     if cpp == 0 {
+         return None;
+     }
++    // Mesa fd6_layout.c non-explicit linear pitch alignment: 64 * cpp bytes (>= 16 pixels)
++    // for uncompressed formats; block-compressed formats keep 64B block-row alignment.
++    let mut pitchalign_rel = 0u32;
++    if mips > 1 && !(bw > 1 || bh > 1) {
++        while (1u32 << pitchalign_rel) < cpp {
++            pitchalign_rel += 1;
++        }
++    }
++    if pitch0_override != 0 {
++        // An explicit level-0 pitch may only guarantee a weaker alignment; cap at what it satisfies.
++        while pitchalign_rel > 0 && (pitch0_override & ((64u32 << pitchalign_rel) - 1)) != 0 {
++            pitchalign_rel -= 1;
++        }
++    }
++    let pitch_align = 64u64 << pitchalign_rel;
+     let blocks_x0 = ceil_div_u32(width0, bw);
+-    let min_pitch0_64 = align_up_u64(u64::from(blocks_x0) * u64::from(cpp), 64);
+-    if min_pitch0_64 > 0x3F_FFC0 {
++    let min_pitch0_aligned = align_up_u64(u64::from(blocks_x0) * u64::from(cpp), pitch_align);
++    if min_pitch0_aligned > 0x3F_FFC0 {
+         return None;
+     }
+     let pitch0 = if pitch0_override != 0 {
+-        if (pitch0_override & 63) != 0
+-            || u64::from(pitch0_override) < min_pitch0_64
++        if (u64::from(pitch0_override) & (pitch_align - 1)) != 0
++            || u64::from(pitch0_override) < min_pitch0_aligned
+             || u64::from(pitch0_override) > 0x3F_FFC0
+         {
+             return None;
+         }
+         pitch0_override
+     } else {
+-        min_pitch0_64 as u32
++        min_pitch0_aligned as u32
+     };
+     let mut level_offset = [0u32; ADRENO740_MAX_MIP_LEVELS];
+     let mut level_pitch = [0u32; ADRENO740_MAX_MIP_LEVELS];
+@@ -637,7 +652,7 @@
+         } else {
+             rows_raw
+         };
+-        let lp = align_up_u32((pitch0 >> lvl).max(1), 64);
++        let lp = align_up_u32((pitch0 >> lvl).max(1), pitch_align as u32);
+         let lsz = u64::from(lp).checked_mul(u64::from(lh))?;
+         if off > u64::from(u32::MAX) || lsz > u64::from(u32::MAX) {
+             return None;
+@@ -660,7 +675,7 @@
+         mip_levels: mips,
+         array_layers: layers,
+         cpp,
+-        pitchalign_shift: 6,
++        pitchalign_shift: 6 + pitchalign_rel,
+         level_offset,
+         level_pitch,
+         level_size,
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -47,6 +47,16 @@
+ /// Detail of the last planning refusal on this thread, if one was recorded; clears it.
+ pub fn take_last_reject_detail() -> Option<String> {
+     LAST_REJECT_DETAIL.with(|d| d.borrow_mut().take())
++}
++
++/// Linear render-attachment layer stride. The texture allocators 4 KiB-align each layer
++/// (`newLinearTextureWithDescriptor` sliceStride / mip layout layer_size_bytes), matching Mesa
++/// `fdl_layer_stride(layout, level)` for layer_first layouts. Never pass the raw stride*height
++/// to RB_MRT_ARRAY_PITCH: for layered / 3D attachments layer 1 starts at the 4 KiB boundary.
++#[inline]
++fn linear_layer_pitch_bytes(stride_bytes: u32, height: u32) -> u32 {
++    let raw = u64::from(stride_bytes).saturating_mul(u64::from(height));
++    ((raw.saturating_add(4095)) & !4095u64).min(u64::from(u32::MAX)) as u32
+ }
+ 
+ use native_metal_schema::{
+@@ -5350,7 +5360,7 @@
+                                     } else {
+                                         (
+                                             res_desc.gpu_addr.va,
+-                                            res_desc.stride_bytes.saturating_mul(res_desc.height),
++                                            linear_layer_pitch_bytes(res_desc.stride_bytes, res_desc.height),
+                                             0u32,
+                                         )
+                                     };
+@@ -5403,7 +5413,7 @@
+                             } else {
+                                 (
+                                     rdesc.gpu_addr.va,
+-                                    rdesc.stride_bytes.saturating_mul(rdesc.height),
++                                    linear_layer_pitch_bytes(rdesc.stride_bytes, rdesc.height),
+                                 )
+                             };
+                             pl.colors[i] = NmRenderPassAttachmentDesc {
+@@ -5563,19 +5573,19 @@
+                             {
+                                 let ap = crate::layout::validate_tiled63_surface(&rdesc, samples)
+                                     .map(|t| t.layer_size)
+-                                    .unwrap_or_else(|| rdesc.stride_bytes.saturating_mul(rdesc.height));
++                                    .unwrap_or_else(|| linear_layer_pitch_bytes(rdesc.stride_bytes, rdesc.height));
+                                 (rdesc.gpu_addr.va, ap)
+                             } else if rdesc.layout
+                                 == native_metal_schema::ImageLayout::Ubwc4 as u16
+                             {
+                                 let ap = crate::layout::validate_ubwc4_surface(&rdesc, samples)
+                                     .map(|u| u.pixel_layer_size)
+-                                    .unwrap_or_else(|| rdesc.stride_bytes.saturating_mul(rdesc.height));
++                                    .unwrap_or_else(|| linear_layer_pitch_bytes(rdesc.stride_bytes, rdesc.height));
+                                 (rdesc.gpu_addr.va, ap)
+                             } else {
+                                 (
+                                     rdesc.gpu_addr.va,
+-                                    rdesc.stride_bytes.saturating_mul(rdesc.height),
++                                    linear_layer_pitch_bytes(rdesc.stride_bytes, rdesc.height),
+                                 )
+                             };
+                             gmem_checks.push(PassGmemAttachment {
+@@ -5662,7 +5672,7 @@
+                                 let st_array_pitch = if st_rdesc.layout == ImageLayout::Tiled6_3 as u16 {
+                                     crate::layout::validate_tiled63_surface(&st_rdesc, samples)
+                                         .map(|t| t.layer_size)
+-                                        .unwrap_or_else(|| st_rdesc.stride_bytes.saturating_mul(st_rdesc.height))
++                                        .unwrap_or_else(|| linear_layer_pitch_bytes(st_rdesc.stride_bytes, st_rdesc.height))
+                                 } else if st_d32s8_ubwc_ok {
+                                     crate::layout::compute_tiled63_layout(
+                                         st_rdesc.width,
+@@ -5672,9 +5682,9 @@
+                                         1,
+                                     )
+                                     .map(|t| t.layer_size)
+-                                    .unwrap_or_else(|| st_rdesc.stride_bytes.saturating_mul(st_rdesc.height))
++                                    .unwrap_or_else(|| linear_layer_pitch_bytes(st_rdesc.stride_bytes, st_rdesc.height))
+                                 } else {
+-                                    st_rdesc.stride_bytes.saturating_mul(st_rdesc.height)
++                                    linear_layer_pitch_bytes(st_rdesc.stride_bytes, st_rdesc.height)
+                                 };
+                                 gmem_checks.push(PassGmemAttachment {
+                                     desc: st_rdesc,
+diff --git a/rust/metal-plan/src/lib.rs b/rust/metal-plan/src/lib.rs
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -2393,6 +2393,41 @@
+     }
+ 
+     #[test]
++    fn m4_2_linear_mip_pitch_alignment() {
++        // Mipmapped linear layouts align every level to 64 * cpp bytes (>= 16 pixels) so
++        // A2D CP_BLIT mip generation and TPL1 mip addressing stay row-aligned (Mesa fd6_layout.c).
++        // RGBA16F (8 Bpp): 1200 px = 9600 B -> pitch0 9728 (512B), level1 5120, level2 2560, level3 1280.
++        let mip = compute_linear_mip_layout(1200, 600, PixelFormat::Rgba16Float as u16, 4, 1)
++            .expect("1200x600 RGBA16F 4-mip layout");
++        assert_eq!(mip.pitchalign_shift, 9);
++        assert_eq!(mip.level_pitch[0], 9728);
++        assert_eq!(mip.level_pitch[1], 5120);
++        assert_eq!(mip.level_pitch[2], 2560);
++        assert_eq!(mip.level_pitch[3], 1536);
++
++        // Single-mip linear keeps the golden-compatible 64B/0 encoding.
++        let single = compute_linear_mip_layout(1200, 600, PixelFormat::Rgba16Float as u16, 1, 1)
++            .expect("single-mip layout");
++        assert_eq!(single.pitchalign_shift, 6);
++        assert_eq!(single.level_pitch[0], 9600);
++
++        // An explicit 64B-only pitch caps the advertised alignment to 64B.
++        let explicit = compute_linear_mip_layout_with_pitch0(
++            1200, 600, PixelFormat::Rgba16Float as u16, 4, 1, 9664,
++        )
++        .expect("explicit 64B pitch layout");
++        assert_eq!(explicit.pitchalign_shift, 6);
++        assert_eq!(explicit.level_pitch[0], 9664);
++        assert_eq!(explicit.level_pitch[1], 4864);
++        assert_eq!(explicit.level_pitch[2], 2432);
++        assert_eq!(explicit.level_pitch[3], 1216);
++        assert!(compute_linear_mip_layout_with_pitch0(
++            1200, 600, PixelFormat::Rgba16Float as u16, 4, 1, 9664 + 32,
++        )
++        .is_none());
++    }
++
++    #[test]
+     fn phase3_layer6_and_layer7_indirect_mipgen_events_mrt4() {
+         use native_metal_schema::{
+             BlendFactor, BlendOp, CullMode, IndexType, LoadAction, PrimitiveType, RenderMode,
+@@ -2402,10 +2437,11 @@
+         // 1. Linear mip layout calculation (128x128 BGRA8, 4 mips, 2 array layers)
+         let mip = compute_linear_mip_layout(128, 128, PixelFormat::Bgra8Unorm as u16, 4, 2)
+             .expect("128x128 4-mip 2-layer layout");
++        assert_eq!(mip.pitchalign_shift, 8);
+         assert_eq!(mip.level_pitch[0], 512);
+         assert_eq!(mip.level_pitch[1], 256);
+-        assert_eq!(mip.level_pitch[2], 128);
+-        assert_eq!(mip.level_pitch[3], 64);
++        assert_eq!(mip.level_pitch[2], 256);
++        assert_eq!(mip.level_pitch[3], 256);
+         assert_eq!(mip.level_offset[0], 0);
+         assert_eq!(mip.level_offset[1], 512 * 128);
+         assert_eq!(mip.layer_size_bytes % 4096, 0);
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -14111,8 +14111,9 @@
+             nm_v2_compute_linear_mip_layout(128, 128, PixelFormat::Bgra8Unorm as u16, 4, 2, &mut mip),
+             NM_V2_OK
+         );
++        assert_eq!(mip.pitchalign_shift, 8);
+         assert_eq!(mip.level_pitch[0], 512);
+-        assert_eq!(mip.level_pitch[3], 64);
++        assert_eq!(mip.level_pitch[3], 256);
+         assert_eq!(mip.total_bo_bytes, u64::from(mip.layer_size_bytes) * 2);
+ 
+         // 2. MTLHeap allocation + aliased sub-resources + makeAliasable + UBWC-in-heap negative

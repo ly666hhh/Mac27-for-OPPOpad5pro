@@ -255,6 +255,19 @@ jobs:
           echo "NativeMetal after M1..M2.12+M3.13:"
           git -C "$NM" diff --stat
 
+      - name: Apply Adreno 840 M4.2 stride & CCU render fixes (pure text, on top of M3.13)
+        run: |
+          PATCH15="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0015-a840-m4.2-stride-ccu-render-fixes.patch"
+          NM="ws/UniXNU/drivers/NativeMetal"
+          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
+          if grep -q "GIT binary patch" "$PATCH15" || grep -q "^Binary files " "$PATCH15"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH15"
+          git -C "$NM" apply "$PATCH15"
+          echo "NativeMetal after M1..M4.2:"
+          git -C "$NM" diff --stat
+
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
           K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"
