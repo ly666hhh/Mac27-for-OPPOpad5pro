@@ -1,0 +1,192 @@
+From: OPD2511 Phase 7 <noreply@unixnu.invalid>
+Subject: [PATCH] a840 M3.7: run the WCN7860 scan in the kernel when no supplicant control session exists
+
+test38: firmware/QDSS/BDF/regdom/radio all succeed (MISSION MODE UP stage=4, ath12k
+errors 0, radio on applied) but the status line stays scans=0 bss=0 ctl=0.  ctl is
+cs.active_session: no client ever attached to org.unixnu.wifi.control.  The M2.12
+runtime/board.toml has no wifi_tool/wifi_target, so the native wpa_supplicant daemon is
+not in the addon and nw_cfg80211_control has owner=0.
+
+With owner=0:
+  * IcelandWifiRuntime only requests the boot 2.4/5GHz scan while active_session>0,
+    so no boot scan is issued in mode 3;
+  * a wifi-net scan reaches nw_mainline_run(), which publishes NW_CONTROL_SCAN_REQUEST
+    as an event to the control owner; nw_cfg80211_event_send() returns
+    NW_CONTROL_NOT_READY and the request never reaches cfg80211_scan()/
+    ath12k_mac_op_hw_scan(), so no scan completion -> scans stays 0.
+
+Fix (kernel only; no new userspace binary):
+  * nw_cfg80211_control.c/.h: nw_cfg80211_kernel_scan() queues an async work item on
+    system_wq (the supplicant control worker runs cfg80211 ops on a workqueue for the
+    same reason); it opens the netdev under rtnl/wiphy locks, builds a normal
+    NW_CONTROL_SCAN request (wildcard + optional directed SSID; requested frequencies
+    or all 2.4/5GHz channels) and calls the existing scan().  This must be async:
+    nw_mainline_run() runs on the wifiWorker thread, which also services the MSI/WMI
+    completions ath12k_mac_op_hw_scan() waits for.
+  * nw_mainline.c: when SCAN_REQUEST cannot be delivered because there is no control
+    owner (NW_CONTROL_NOT_READY), call nw_cfg80211_kernel_scan() instead of leaving ui
+    pending until the 20s timeout; log the cfg80211 scan rc and the scan-completed
+    scans/bss counts so test39 can separate WMI TX, scan completion and BSS/RX.
+  * IcelandWifiRuntime.cpp: issue the boot 2.4/5GHz scan 1s after radioUp even without
+    a supplicant session (logging which path is used).
+
+Apply from the unixnu-ws root (contains UniXNU-sheng and UniXNU-iceland):
+  cd /home/hh/opd2511/unixnu-ws
+  git apply --check <this patch>
+
+diff --git a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.c b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.c
+--- a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.c
++++ b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.c
+@@ -102,10 +102,93 @@
+   request->req.scan_start = jiffies; request->req.tsf_report_link_id = -1;
+   rdev->scan_req = request;
+   int result = cfg80211_scan(rdev);
++  lx_log(6, "wifi: cfg80211 scan request ssids=%u freqs=%u rc=%d",
++         (unsigned)(ssid_bytes / 33), (unsigned)(freq_bytes / 4), result);
+   if (result) { rdev->scan_req = NULL; kfree(request); return result; }
+   dev_hold(primary); nl80211_send_scan_start(rdev, primary->ieee80211_ptr);
+   return 0;
+ }
++struct nw_kernel_scan_job {
++  struct work_struct work;
++  uint8_t ssid[32];
++  uint8_t ssid_length;
++  uint8_t frequency_count;
++  uint32_t frequencies[64];
++};
++
++static int kernel_scan_start(struct cfg80211_registered_device *rdev,
++                             const struct nw_kernel_scan_job *job)
++{
++  uint8_t ssids[2 * 33];
++  uint8_t frequencies[64 * 4];
++  uint8_t bytes[NW_CONTROL_HEADER_SIZE + sizeof(ssids) + sizeof(frequencies) + 64];
++  struct nw_control_builder builder;
++  struct nw_control_view view;
++  unsigned nsids = 1;
++
++  memset(ssids, 0, sizeof(ssids));
++  /* First record is the wildcard; an optional directed SSID follows when the wiphy allows two. */
++  if (job->ssid_length && rdev->wiphy.max_scan_ssids > 1) {
++    ssids[nsids * 33] = job->ssid_length;
++    memcpy(ssids + nsids * 33 + 1, job->ssid, job->ssid_length);
++    nsids++;
++  }
++  for (unsigned i = 0; i < job->frequency_count; i++)
++    put_unaligned_le32(job->frequencies[i], frequencies + i * 4);
++  int result = nw_control_begin(&builder, bytes, sizeof(bytes), NW_CONTROL_REQUEST,
++                                NW_CONTROL_SCAN, 0, 0, 0, NW_CONTROL_OK);
++  if (!result)
++    result = nw_control_put(&builder, NW_CONTROL_ATTR_SCAN_SSIDS, ssids, nsids * 33);
++  if (!result && job->frequency_count)
++    result = nw_control_put(&builder, NW_CONTROL_ATTR_SCAN_FREQUENCIES, frequencies,
++                            job->frequency_count * 4);
++  if (result) return result;
++  if (nw_control_decode(bytes, builder.length, &view)) return -EINVAL;
++  return scan(rdev, &view);
++}
++
++static void kernel_scan_run(struct work_struct *work)
++{
++  struct nw_kernel_scan_job *job = container_of(work, struct nw_kernel_scan_job, work);
++  int result = -ENODEV;
++
++  if (primary && primary->registered && radio_enabled) {
++    struct cfg80211_registered_device *rdev = wiphy_to_rdev(primary->ieee80211_ptr->wiphy);
++    if (observer.before_sta_scan) observer.before_sta_scan();
++    rtnl_lock();
++    result = dev_open(primary, NULL);
++    if (!result) {
++      wiphy_lock(&rdev->wiphy);
++      result = kernel_scan_start(rdev, job);
++      wiphy_unlock(&rdev->wiphy);
++    }
++    rtnl_unlock();
++  }
++  if (result)
++    lx_log(4, "wifi: kernel scan fallback failed: %d", result);
++  else
++    lx_log(6, "wifi: kernel scan fallback started (ssid=%u freqs=%u)",
++           job->ssid_length, job->frequency_count);
++  kfree(job);
++}
++
++/* Called from nw_mainline_run() when no userland control owner receives SCAN_REQUEST. */
++int nw_cfg80211_kernel_scan(const uint8_t *ssid, size_t ssid_length,
++                            const uint32_t *frequencies, size_t frequency_count)
++{
++  if (ssid_length > 32 || (ssid_length && !ssid) ||
++      frequency_count > 64 || (frequency_count && !frequencies)) return -EINVAL;
++  struct nw_kernel_scan_job *job = kzalloc(sizeof(*job), GFP_KERNEL);
++  if (!job) return -ENOMEM;
++  if (ssid_length) memcpy(job->ssid, ssid, ssid_length);
++  job->ssid_length = ssid_length;
++  job->frequency_count = frequency_count;
++  for (size_t i = 0; i < frequency_count; i++) job->frequencies[i] = frequencies[i];
++  INIT_WORK(&job->work, kernel_scan_run);
++  queue_work(system_wq, &job->work);
++  return 0;
++}
++
+ static int snapshot_build(struct cfg80211_registered_device *rdev) {
+   snapshot_free(); struct bss_snapshot **tail = &snapshot;
+   size_t memory = 0; unsigned count = 0;
+diff --git a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.h b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.h
+--- a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.h
++++ b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_cfg80211_control.h
+@@ -17,4 +17,7 @@
+ int nw_cfg80211_set_power(int enabled);
+ int nw_cfg80211_event_begin(struct nw_control_builder *builder, void *bytes, size_t size, unsigned operation, int status);
+ int nw_cfg80211_event_send(struct nw_control_builder *builder);
++/* Kernel-internal fallback when no userland supplicant owns the control channel. */
++int nw_cfg80211_kernel_scan(const uint8_t *ssid, size_t ssid_length,
++                            const uint32_t *frequencies, size_t frequency_count);
+ #endif
+diff --git a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_mainline.c b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_mainline.c
+--- a/UniXNU-sheng/drivers/Ath12kWifi/src/nw_mainline.c
++++ b/UniXNU-sheng/drivers/Ath12kWifi/src/nw_mainline.c
+@@ -362,7 +362,9 @@
+     promote_queued_scan_locked();
+     sync_p2p_coex_locked();
+     lx_shared_spin_unlock(&boundary_lock);
+-    nw_wifi_stats.scans++; if (nw_events.scan_done) nw_events.scan_done(); return;
++    nw_wifi_stats.scans++;
++    lx_log(6, "wifi: scan completed: scans=%u bss=%u", nw_wifi_stats.scans, bss_count);
++    if (nw_events.scan_done) nw_events.scan_done(); return;
+   }
+   lx_shared_spin_lock(&boundary_lock);
+   if (radio.pending || ui.operation == NW_CONTROL_JOIN_REQUEST || ui.operation == NW_CONTROL_DISCONNECT_REQUEST) {
+@@ -916,6 +918,15 @@
+       }
+     }
+     if (!result) result = nw_cfg80211_event_send(&b);
++    if (result == NW_CONTROL_NOT_READY && pending.operation == NW_CONTROL_SCAN_REQUEST) {
++      /* No userland supplicant owns the control channel: start the scan in the kernel. */
++      int kernel_result = nw_cfg80211_kernel_scan(pending.ssid, pending.ssid_length,
++                                                  pending.scan_frequencies,
++                                                  pending.scan_frequency_count);
++      if (kernel_result) lx_log(4, "wifi: kernel scan fallback failed: %d", kernel_result);
++      else lx_log(6, "wifi: scan via kernel fallback (no supplicant session)");
++      result = 0;
++    }
+     bool clear_ui = !result ||
+                     (pending.operation == NW_CONTROL_DISCONNECT_REQUEST && (result == -ENOTCONN || result == -ERFKILL));
+     if (clear_ui || pending.operation == NW_CONTROL_DISCONNECT_REQUEST) {
+diff --git a/UniXNU-iceland/package/wifi/IcelandWifiRuntime.cpp b/UniXNU-iceland/package/wifi/IcelandWifiRuntime.cpp
+--- a/UniXNU-iceland/package/wifi/IcelandWifiRuntime.cpp
++++ b/UniXNU-iceland/package/wifi/IcelandWifiRuntime.cpp
+@@ -468,9 +468,12 @@
+         if (radioUp && !scanRequested) {
+             nw_control_stats cs{};
+             nw_wifi_control_stats_get(&cs);
+-            if (cs.active_session > 0ULL && ctlUpMs == 0ULL) {
++            if (ctlUpMs == 0ULL) {
+                 ctlUpMs = now;
+-                iceland_power_log("iceland-wifi: Phase 2 supplicant control session active\n");
++                if (cs.active_session > 0ULL)
++                    iceland_power_log("iceland-wifi: Phase 2 supplicant control session active\n");
++                else
++                    iceland_power_log("iceland-wifi: Phase 2 no supplicant control session; using kernel scan path\n");
+             }
+             if (ctlUpMs != 0ULL && (now - ctlUpMs >= 1000ULL)) {
+                 scanRequested = true;
