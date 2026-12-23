@@ -91,6 +91,12 @@ jobs:
           fi
           git -C "$NM" apply --check "$PATCH18"
           git -C "$NM" apply "$PATCH18"
+          PATCH19="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0019-a840-m6.3-a8xx-mip-null-sampler-descriptors.patch"
+          if grep -q "GIT binary patch" "$PATCH19" || grep -q "^Binary files " "$PATCH19"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH19"
+          git -C "$NM" apply "$PATCH19"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)

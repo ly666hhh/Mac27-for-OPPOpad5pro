@@ -1,0 +1,179 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h b/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
+index caed9da..8245493 100644
+--- a/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
++++ b/cpp/pm4-a740/include/pm4_a740/descriptors_a740.h
+@@ -230,6 +230,8 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+                                                          const uint8_t swizzle_rgba[4],
+                                                          float min_lod_clamp,
+                                                          uint32_t out_dwords[16]);
++NmEmitStatus nm_a740_pack_null_texture_descriptor_for_chip(uint32_t chip_id,
++                                                           uint32_t out_dwords[16]);
+ NmEmitStatus nm_a740_pack_sampler_descriptor_for_chip(uint32_t chip_id,
+                                                       const NmA740SamplerDescParams *params,
+                                                       uint32_t out_dwords[16]);
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index cf96c82..3d5367c 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -1681,10 +1681,31 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+ }
+ 
+ NmEmitStatus nm_a740_pack_null_texture_descriptor(uint32_t out_dwords[16]) {
++    return nm_a740_pack_null_texture_descriptor_for_chip(NM_ADRENO740_CHIP_ID, out_dwords);
++}
++
++NmEmitStatus nm_a740_pack_null_texture_descriptor_for_chip(uint32_t chip_id,
++                                                           uint32_t out_dwords[16]) {
+     if (!out_dwords) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+     nm_a740_zero_descriptor(out_dwords);
++    // OPD2511 M6.3: On A8XX, DW0/DW1 hold BASE_LO/BASE_HI (not format/swizzle).
++    // Packing A6XX_TEX_MEMOBJ_0 into DW0 feeds a garbage GPU VA to A840 TPL1/SMMU.
++    if (nm_is_adreno8xx(chip_id)) {
++        out_dwords[0] = 0u;
++        out_dwords[1] = A8XX_TEX_MEMOBJ_1_TYPE(A6XX_TEX_BUFFER);
++        out_dwords[2] = 0u;
++        out_dwords[3] =
++            A8XX_TEX_MEMOBJ_3_FMT(FMT6_8_8_8_8_UNORM) |
++            A8XX_TEX_MEMOBJ_3_SWAP(WZYX) |
++            A8XX_TEX_MEMOBJ_3_SWIZ_X(A8XX_SWIZ_ZERO) |
++            A8XX_TEX_MEMOBJ_3_SWIZ_Y(A8XX_SWIZ_ZERO) |
++            A8XX_TEX_MEMOBJ_3_SWIZ_Z(A8XX_SWIZ_ZERO) |
++            A8XX_TEX_MEMOBJ_3_SWIZ_W(A8XX_SWIZ_ZERO);
++        out_dwords[4] = A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR);
++        return NM_EMIT_OK;
++    }
+     // Match Mesa Turnip tu_null_descriptor for A6xx/A7xx: legal FMT6_8_8_8_8_UNORM +
+     // TILE6_LINEAR + A6XX_TEX_BUFFER with WIDTH=0/HEIGHT=0/BASE=0 and all-ZERO swizzle
+     // so sam/isam/resinfo on nil/unbound Tier-2 texture slots returns (0,0,0,0) with
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index a1fe9be..d9fdc67 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -801,6 +801,25 @@ static void test_m62_gmem_a8xx_regs() {
+     std::printf("PASS: M6.2 A840 GMEM binning/tile/A2D-resolve stream uses A8XX registers (0 CP_PROTECT, no A7XX offsets)\n");
+ }
+ 
++static void test_m63_a8xx_null_tex_descriptor() {
++    uint32_t a8[16]{};
++    uint32_t a7[16]{};
++    assert(nm_a740_pack_null_texture_descriptor_for_chip(NM_ADRENO840_CHIP_ID, a8) == NM_EMIT_OK);
++    assert(nm_a740_pack_null_texture_descriptor_for_chip(NM_ADRENO740_CHIP_ID, a7) == NM_EMIT_OK);
++    // A8XX DW0 is BASE_LO and DW1[16:0] is BASE_HI: both must be 0 so TPL1 never faults on a garbage VA.
++    assert(a8[0] == 0u);
++    assert((a8[1] & 0x1FFFFu) == 0u);
++    assert(a8[1] == A8XX_TEX_MEMOBJ_1_TYPE(A6XX_TEX_BUFFER));
++    assert(a8[2] == 0u);
++    assert(a8[3] != 0u);
++    assert(a8[4] == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR));
++    for (int i = 5; i < 16; ++i) assert(a8[i] == 0u);
++    // A740 legacy path stays unchanged.
++    assert(a7[0] != 0u);
++    assert(a7[2] != 0u);
++    std::printf("PASS: A840 M6.3 A8XX null texture descriptor (BASE=0, TYPE=BUFFER, SWIZ_ZERO)\n");
++}
++
+ int main(int argc, char **argv) {
+     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
+     NmA740SamplerDescParams sp{};
+@@ -1562,5 +1581,6 @@ int main(int argc, char **argv) {
+     test_m210_sysmem_fb_fetch_packs_a8xx();
+     test_m42_mip_pitch_and_ccu();
+     test_m62_gmem_a8xx_regs();
++    test_m63_a8xx_null_tex_descriptor();
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 72c918f..9114675 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -10218,7 +10218,8 @@ nmv2_ios_root_unlocked:
+         // null texture descriptor (FMT6_8_8_8_8_UNORM + A6XX_TEX_BUFFER + SWIZ_ZERO x4,
+         // WIDTH=0/HEIGHT=0/BASE=0) so unbound/nil/retired slots never feed FMT6_NONE into TPL1.
+         uint32_t nullTex[16]{};
+-        (void)nm_a740_pack_null_texture_descriptor(nullTex);
++        const uint32_t chipId = _devInfo.chip_id ? _devInfo.chip_id : NM_ADRENO740_CHIP_ID;
++        (void)nm_a740_pack_null_texture_descriptor_for_chip(chipId, nullTex);
+         uint8_t *texBase = (uint8_t *)_tier2TexHeap.cpu_ptr;
+         for (uint32_t s = 0u; s < kTier2MaxTexSlots; ++s) {
+             memcpy(texBase + (uint64_t)s * 64ULL, nullTex, 64u);
+@@ -10238,7 +10239,8 @@ nmv2_ios_root_unlocked:
+         // descriptor (NEAREST, CLAMP_TO_EDGE, FASTBORDERCOLOREN 0_0_0_0).
+         uint32_t nullSmp[16]{};
+         const NmA740SamplerDescParams nullSmpParams{};
+-        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
++        const uint32_t chipId = _devInfo.chip_id ? _devInfo.chip_id : NM_ADRENO740_CHIP_ID;
++        (void)nm_a740_pack_sampler_descriptor_for_chip(chipId, &nullSmpParams, nullSmp);
+         uint8_t *smpBase = (uint8_t *)_tier2SmpHeap.cpu_ptr;
+         for (uint32_t s = 0u; s < kTier2MaxSmpSlots; ++s) {
+             memcpy(smpBase + (uint64_t)s * 64ULL, nullSmp, 64u);
+@@ -10255,10 +10257,11 @@ nmv2_ios_root_unlocked:
+     if (_tier2TexRetireQueue.empty() && _tier2SmpRetireQueue.empty()) return;
+     uint64_t submitted = 0ULL, completed = 0ULL;
+     if (nm_v2_device_fence_state(_dev, &submitted, &completed) != NM_V2_OK) return;
++    const uint32_t chipId = _devInfo.chip_id ? _devInfo.chip_id : NM_ADRENO740_CHIP_ID;
+     BOOL texZeroed = NO;
+     uint32_t nullTex[16]{};
+     if (!_tier2TexRetireQueue.empty()) {
+-        (void)nm_a740_pack_null_texture_descriptor(nullTex);
++        (void)nm_a740_pack_null_texture_descriptor_for_chip(chipId, nullTex);
+     }
+     while (!_tier2TexRetireQueue.empty() && _tier2TexRetireQueue.front().first <= completed) {
+         const uint32_t s = _tier2TexRetireQueue.front().second;
+@@ -10277,7 +10280,7 @@ nmv2_ios_root_unlocked:
+     uint32_t nullSmp[16]{};
+     if (!_tier2SmpRetireQueue.empty()) {
+         const NmA740SamplerDescParams nullSmpParams{};
+-        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
++        (void)nm_a740_pack_sampler_descriptor_for_chip(chipId, &nullSmpParams, nullSmp);
+     }
+     while (!_tier2SmpRetireQueue.empty() && _tier2SmpRetireQueue.front().first <= completed) {
+         const uint32_t s = _tier2SmpRetireQueue.front().second;
+@@ -10326,7 +10329,8 @@ nmv2_ios_root_unlocked:
+                 _tier2TexRetireQueue.push_back({submitted, slot});
+             } else {
+                 uint32_t nullTex[16]{};
+-                (void)nm_a740_pack_null_texture_descriptor(nullTex);
++                const uint32_t chipId = _devInfo.chip_id ? _devInfo.chip_id : NM_ADRENO740_CHIP_ID;
++                (void)nm_a740_pack_null_texture_descriptor_for_chip(chipId, nullTex);
+                 memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullTex, 64u);
+                 nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+                                                 _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
+@@ -10369,7 +10373,8 @@ nmv2_ios_root_unlocked:
+             } else {
+                 uint32_t nullSmp[16]{};
+                 const NmA740SamplerDescParams nullSmpParams{};
+-                (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
++                const uint32_t chipId = _devInfo.chip_id ? _devInfo.chip_id : NM_ADRENO740_CHIP_ID;
++                (void)nm_a740_pack_sampler_descriptor_for_chip(chipId, &nullSmpParams, nullSmp);
+                 memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullSmp, 64u);
+                 nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+                                                 _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
+@@ -17952,7 +17957,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
+     } else {
+         return NO;
+     }
+-    return nm_a740_pack_texture_descriptor_ex(&p, _swizzle, 0.0f, outDwords) == NM_EMIT_OK;
++    return nm_a740_pack_texture_descriptor_ex_for_chip(nm_v2_state_chip_id(nm_v2_state(_device)), &p, _swizzle, 0.0f, outDwords) == NM_EMIT_OK;
+ }
+ - (void)dealloc {
+     NM_CPUPROF_SCOPE(kNmProfDeallocTex);
+@@ -28663,7 +28668,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+                     nm_a740_copy_descriptor(dstDesc, reinterpret_cast<const uint32_t *>(
+                         (const uint8_t *)tpSt->_tier2TexHeap.cpu_ptr + (uint64_t)texSlot * 64ULL));
+                 } else {
+-                    (void)nm_a740_pack_null_texture_descriptor(dstDesc);
++                    (void)nm_a740_pack_null_texture_descriptor_for_chip(nm_v2_state_chip_id(_deviceState), dstDesc);
+                 }
+                 continue;
+             }
+@@ -28675,7 +28680,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+                         (const uint8_t *)tpSt->_tier2SmpHeap.cpu_ptr + (uint64_t)smpSlot * 64ULL));
+                 } else {
+                     const NmA740SamplerDescParams nullSmpParams{};
+-                    (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, dstDesc);
++                    (void)nm_a740_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(_deviceState), &nullSmpParams, dstDesc);
+                 }
+                 continue;
+             }
