@@ -97,6 +97,15 @@ jobs:
           fi
           git -C "$NM" apply --check "$PATCH19"
           git -C "$NM" apply "$PATCH19"
+          PATCH20="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0020-a840-ubwc6-fixes.patch"
+          if grep -q "GIT binary patch" "$PATCH20" || grep -q "^Binary files " "$PATCH20"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH20"; then
+            echo "ERROR: 0020-a840-ubwc6-fixes.patch must be pure LF"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH20"
+          git -C "$NM" apply "$PATCH20"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
