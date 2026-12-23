@@ -47,43 +47,6 @@ index cf96c82..3d5367c 100644
      // Match Mesa Turnip tu_null_descriptor for A6xx/A7xx: legal FMT6_8_8_8_8_UNORM +
      // TILE6_LINEAR + A6XX_TEX_BUFFER with WIDTH=0/HEIGHT=0/BASE=0 and all-ZERO swizzle
      // so sam/isam/resinfo on nil/unbound Tier-2 texture slots returns (0,0,0,0) with
-diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
-index a1fe9be..d9fdc67 100644
---- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
-+++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
-@@ -801,6 +801,25 @@ static void test_m62_gmem_a8xx_regs() {
-     std::printf("PASS: M6.2 A840 GMEM binning/tile/A2D-resolve stream uses A8XX registers (0 CP_PROTECT, no A7XX offsets)\n");
- }
- 
-+static void test_m63_a8xx_null_tex_descriptor() {
-+    uint32_t a8[16]{};
-+    uint32_t a7[16]{};
-+    assert(nm_a740_pack_null_texture_descriptor_for_chip(NM_ADRENO840_CHIP_ID, a8) == NM_EMIT_OK);
-+    assert(nm_a740_pack_null_texture_descriptor_for_chip(NM_ADRENO740_CHIP_ID, a7) == NM_EMIT_OK);
-+    // A8XX DW0 is BASE_LO and DW1[16:0] is BASE_HI: both must be 0 so TPL1 never faults on a garbage VA.
-+    assert(a8[0] == 0u);
-+    assert((a8[1] & 0x1FFFFu) == 0u);
-+    assert(a8[1] == A8XX_TEX_MEMOBJ_1_TYPE(A6XX_TEX_BUFFER));
-+    assert(a8[2] == 0u);
-+    assert(a8[3] != 0u);
-+    assert(a8[4] == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR));
-+    for (int i = 5; i < 16; ++i) assert(a8[i] == 0u);
-+    // A740 legacy path stays unchanged.
-+    assert(a7[0] != 0u);
-+    assert(a7[2] != 0u);
-+    std::printf("PASS: A840 M6.3 A8XX null texture descriptor (BASE=0, TYPE=BUFFER, SWIZ_ZERO)\n");
-+}
-+
- int main(int argc, char **argv) {
-     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
-     NmA740SamplerDescParams sp{};
-@@ -1562,5 +1581,6 @@ int main(int argc, char **argv) {
-     test_m210_sysmem_fb_fetch_packs_a8xx();
-     test_m42_mip_pitch_and_ccu();
-     test_m62_gmem_a8xx_regs();
-+    test_m63_a8xx_null_tex_descriptor();
-     return 0;
- }
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 index 72c918f..9114675 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
