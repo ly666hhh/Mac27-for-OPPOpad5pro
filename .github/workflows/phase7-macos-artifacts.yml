@@ -63,209 +63,22 @@ jobs:
           git -C ws/UniXNU-iceland checkout 4600ec2 || true
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
-      - name: Pin NativeMetal baseline and apply Adreno 840 M1 patch
+      - name: Pin NativeMetal 7b8620c baseline and apply rebased Adreno 840 M6 patch
         run: |
-          PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0001-a840-sysmem-bringup.patch"
+          PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0016-a840-on-7b8620c.patch"
           NM="ws/UniXNU/drivers/NativeMetal"
           # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH"; then
+          if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
             echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
           fi
-          # Pin the NativeMetal tree to the exact baseline the pure-text patch was generated against.
-          if [ "$(git -C "$NM" rev-parse HEAD)" != "91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b" ]; then
-            git -C "$NM" fetch --depth 1 origin 91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b || git -C "$NM" fetch --depth 100 origin
-            git -C "$NM" checkout --detach 91d38c1edbcd3bb5493a34fad80163f6ed2f1b9b
+          # Pin the NativeMetal tree to the exact upstream 7b8620c baseline.
+          if [ "$(git -C "$NM" rev-parse HEAD)" != "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911" ]; then
+            git -C "$NM" fetch --depth 1 origin 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911 || git -C "$NM" fetch --depth 100 origin
+            git -C "$NM" checkout --detach 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
           git -C "$NM" apply --check "$PATCH"
           git -C "$NM" apply "$PATCH"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2 PM4 Sysmem patch (pure text, on top of M1)
-        run: |
-          PATCH2="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0002-a840-pm4-sysmem.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH2" || grep -q "^Binary files " "$PATCH2"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0002 is generated against the baseline + 0001-applied tree; it must apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH2"
-          git -C "$NM" apply "$PATCH2"
-          echo "NativeMetal after M1+M2:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.1 CP_PROTECT strip patch (pure text, on top of M2)
-        run: |
-          PATCH3="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0003-a840-strip-cp-protect.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH3" || grep -q "^Binary files " "$PATCH3"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0003 is generated against the baseline + 0001 + 0002 tree; it must apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH3"
-          git -C "$NM" apply "$PATCH3"
-          echo "NativeMetal after M1+M2+M2.1:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.2 Shader/Bindless Fix patch (pure text, on top of M2.1)
-        run: |
-          PATCH4="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0004-a840-shader-bindless-fix.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH4" || grep -q "^Binary files " "$PATCH4"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0004 is generated against the baseline + 0001 + 0002 + 0003 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH4"
-          git -C "$NM" apply "$PATCH4"
-          echo "NativeMetal after M1+M2+M2.1+M2.2:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.3 A2D/Telemetry patch (pure text, on top of M2.2)
-        run: |
-          PATCH5="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0005-a840-a2d-and-telemetry.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH5" || grep -q "^Binary files " "$PATCH5"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0005 is generated against the baseline + 0001 + 0002 + 0003 + 0004 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH5"
-          git -C "$NM" apply "$PATCH5"
-          echo "NativeMetal after M1+M2+M2.1+M2.2+M2.3:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.4 Console Telemetry & RB/CCU patch (pure text, on top of M2.3)
-        run: |
-          PATCH6="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0006-a840-console-telemetry-and-rb-uche-fix.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH6" || grep -q "^Binary files " "$PATCH6"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0006 is generated against the baseline + 0001..0005 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH6"
-          git -C "$NM" apply "$PATCH6"
-          echo "NativeMetal after M1+M2+M2.1+M2.2+M2.3+M2.4:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.5 Magic Regs & Draw Fix patch (pure text, on top of M2.4)
-        run: |
-          PATCH7="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0007-a840-magic-regs-and-draw-fix.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH7" || grep -q "^Binary files " "$PATCH7"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0007 is generated against the baseline + 0001..0006 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH7"
-          git -C "$NM" apply "$PATCH7"
-          echo "NativeMetal after M1+M2+M2.1+M2.2+M2.3+M2.4+M2.5:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.6 SDS & 3D Draw Audit Fix patch (pure text, on top of M2.5)
-        run: |
-          PATCH8="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0008-a840-sds-and-3d-draw-audit-fix.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH8" || grep -q "^Binary files " "$PATCH8"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0008 is generated against the baseline + 0001..0007 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH8"
-          git -C "$NM" apply "$PATCH8"
-          echo "NativeMetal after M1+M2+M2.1+M2.2+M2.3+M2.4+M2.5+M2.6:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.7 PSO SDS chip_id Fix patch (pure text, on top of M2.6)
-        run: |
-          PATCH9="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0009-a840-pso-sds-chip-id-fix.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH9" || grep -q "^Binary files " "$PATCH9"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # 0009 is generated against the baseline + 0001..0008 tree; apply cleanly in sequence.
-          git -C "$NM" apply --check "$PATCH9"
-          git -C "$NM" apply "$PATCH9"
-          echo "NativeMetal after M1+M2+M2.1+M2.2+M2.3+M2.4+M2.5+M2.6+M2.7:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.8 GPU scanout presenter patch (pure text, on top of M2.7)
-        run: |
-          PATCH10="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0010-a840-gpu-scanout-presenter.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          if grep -q "GIT binary patch" "$PATCH10" || grep -q "^Binary files " "$PATCH10"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH10"
-          git -C "$NM" apply "$PATCH10"
-          echo "NativeMetal after M1..M2.8:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.9 opaque scanout patch (pure text, on top of M2.8)
-        run: |
-          PATCH11="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0011-a840-scanout-opaque-and-a8xx-guard.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          if grep -q "GIT binary patch" "$PATCH11" || grep -q "^Binary files " "$PATCH11"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH11"
-          git -C "$NM" apply "$PATCH11"
-          echo "NativeMetal after M1..M2.9:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.10 FB-fetch descriptor patch (pure text, on top of M2.9)
-        run: |
-          PATCH12="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0012-a840-fb-fetch-desc-for-chip.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          if grep -q "GIT binary patch" "$PATCH12" || grep -q "^Binary files " "$PATCH12"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH12"
-          git -C "$NM" apply "$PATCH12"
-          echo "NativeMetal after M1..M2.10:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M2.12 small half-float diagnostic (pure text, on top of M2.10)
-        run: |
-          PATCH13="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0013-a840-small-half-diagnostic.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH13" || grep -q "^Binary files " "$PATCH13"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH13"
-          git -C "$NM" apply "$PATCH13"
-          echo "NativeMetal after M1..M2.12:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M3.13 descriptor scalar-zero patch (pure text, on top of M2.12)
-        run: |
-          PATCH14="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0014-a840-desc-pack-scalar-zero.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH14" || grep -q "^Binary files " "$PATCH14"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH14"
-          git -C "$NM" apply "$PATCH14"
-          echo "NativeMetal after M1..M2.12+M3.13:"
-          git -C "$NM" diff --stat
-
-      - name: Apply Adreno 840 M4.2 stride & CCU render fixes (pure text, on top of M3.13)
-        run: |
-          PATCH15="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0015-a840-m4.2-stride-ccu-render-fixes.patch"
-          NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH15" || grep -q "^Binary files " "$PATCH15"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH15"
-          git -C "$NM" apply "$PATCH15"
-          echo "NativeMetal after M1..M4.2:"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
