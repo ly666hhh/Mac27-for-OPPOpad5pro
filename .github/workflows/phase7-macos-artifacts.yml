@@ -19,14 +19,10 @@ on:
         description: "Initial macOS local admin password (change after first login)"
         required: true
         default: "1234"
-      runner:
-        description: "GitHub macOS runner label (macos-15-intel, macos-15, or macos-26)"
-        required: true
-        default: "macos-15-intel"
 
 jobs:
   build-phase7-runtime:
-    runs-on: ${{ inputs.runner }}
+    runs-on: macos-26
     timeout-minutes: 60
 
     steps:
@@ -44,22 +40,14 @@ jobs:
           clang --version
           python3 --version
 
-      - name: Install macOS build tools (ipsw, bison, glslang, rust aarch64)
+      - name: Install macOS build tools (ipsw, llvm, ninja, cmake, bison, glslang, rust-src)
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          PKGS="blacktop/tap/ipsw"
-          for tool_pkg in "ninja:ninja" "cmake:cmake" "glslangValidator:glslang"; do
-            t="${tool_pkg%%:*}"; p="${tool_pkg##*:}"
-            command -v "$t" >/dev/null 2>&1 || PKGS="$PKGS $p"
-          done
-          brew list --versions bison >/dev/null 2>&1 || PKGS="$PKGS bison"
-          echo "Installing missing packages: $PKGS"
-          brew install $PKGS
+          brew install blacktop/tap/ipsw llvm ninja cmake bison glslang
           if command -v rustup >/dev/null 2>&1; then
-            rustup target add aarch64-apple-darwin || true
             rustup component add rust-src || true
           fi
           which ipsw aea ninja cmake glslangValidator || true
+          ls -l /opt/homebrew/opt/llvm/bin/llvm-objcopy /opt/homebrew/opt/bison/bin/bison || true
 
       - name: Clone pinned UniXNU & UniXNU-iceland
         run: |
