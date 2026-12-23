@@ -1,0 +1,684 @@
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index fd7f050..3d085f2 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1185,16 +1185,17 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+     const uint64_t gmem_va = NM_ADRENO740_GMEM_BASE + static_cast<uint64_t>(gmem_offset);
+ 
+     // 1. r2d_coords (full render area; clipped per-tile by GRAS_A2D_SCISSOR + TPL1_A2D_WINDOW_OFFSET).
+-    const auto d_tl = GRAS_A2D_DEST_TL(A7XX, .x = 0, .y = 0);
+-    const auto d_br = GRAS_A2D_DEST_BR(A7XX, .x = render_w - 1u, .y = render_h - 1u);
++    // OPD2511 M6.2: GRAS_A2D_* moved 0x84xx (A7XX) -> 0x85xx (A8XX); dispatch per chip.
++    const auto d_tl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_DEST_TL, .x = 0, .y = 0);
++    const auto d_br = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_DEST_BR, .x = render_w - 1u, .y = render_h - 1u);
+     const uint32_t dest_rect[2] = {static_cast<uint32_t>(d_tl.value), static_cast<uint32_t>(d_br.value)};
+     NmEmitStatus st = writer.emit_pkt4(d_tl.reg, dest_rect, 2);
+     if (st != NM_EMIT_OK) return st;
+ 
+-    const auto sx0 = GRAS_A2D_SRC_XMIN(A7XX, .gras_a2d_src_xmin = 0);
+-    const auto sx1 = GRAS_A2D_SRC_XMAX(A7XX, .gras_a2d_src_xmax = static_cast<int32_t>(render_w - 1u));
+-    const auto sy0 = GRAS_A2D_SRC_YMIN(A7XX, .gras_a2d_src_ymin = 0);
+-    const auto sy1 = GRAS_A2D_SRC_YMAX(A7XX, .gras_a2d_src_ymax = static_cast<int32_t>(render_h - 1u));
++    const auto sx0 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SRC_XMIN, .gras_a2d_src_xmin = 0);
++    const auto sx1 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SRC_XMAX, .gras_a2d_src_xmax = static_cast<int32_t>(render_w - 1u));
++    const auto sy0 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SRC_YMIN, .gras_a2d_src_ymin = 0);
++    const auto sy1 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SRC_YMAX, .gras_a2d_src_ymax = static_cast<int32_t>(render_h - 1u));
+     const uint32_t src_rect[4] = {
+         static_cast<uint32_t>(sx0.value),
+         static_cast<uint32_t>(sx1.value),
+@@ -1211,11 +1212,11 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+         .rotate = ROTATE_0, .solid_color = false, .color_format = dst_hw_fmt,
+         .scissor = true, .mask = 0xFu, .ifmt = dst_ifmt));
+     if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(GRAS_A2D_BLT_CNTL(
+-        A7XX, .rotate = ROTATE_0, .solid_color = false, .color_format = dst_hw_fmt,
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_BLT_CNTL,
++        .rotate = ROTATE_0, .solid_color = false, .color_format = dst_hw_fmt,
+         .scissor = true, .mask = 0xFu, .ifmt = dst_ifmt));
+     if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(TPL1_A2D_BLT_CNTL(A7XX, .raw_copy = false, .type = A6XX_TEX_2D));
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_BLT_CNTL, .raw_copy = false, .type = A6XX_TEX_2D));
+     if (st != NM_EMIT_OK) return st;
+     // Mesa tu_clear_blit.cc:798 (#240.4): half_precision is strictly fp16 / rg11b10f (false for RGB10A2_UNORM).
+     const bool dst_half_prec =
+@@ -1223,8 +1224,7 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+          dst_1x.pixel_format == NM_FMT_RG16_FLOAT ||
+          dst_1x.pixel_format == NM_FMT_RGBA16_FLOAT ||
+          dst_1x.pixel_format == NM_FMT_RG11B10_FLOAT);
+-    st = writer.emit_reg32(SP_A2D_OUTPUT_INFO(
+-        A7XX,
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_A2D_OUTPUT_INFO,
+         .half_precision = dst_half_prec,
+         .ifmt_type = map_gmem_a2d_output_ifmt_type(dst_1x.pixel_format),
+         .color_format = sp_hw_fmt,
+@@ -1256,8 +1256,7 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+ 
+     // 4. MSAA GMEM source (TILE6_2 @ NM_ADRENO740_GMEM_BASE + gmem_offset, pitch = bin_w * gmem_cpp).
+     const bool is_pure_int = is_gmem_pure_int_format(dst_1x.pixel_format);
+-    const auto src_info = TPL1_A2D_SRC_TEXTURE_INFO(
+-        A7XX,
++    const auto src_info = NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_SRC_TEXTURE_INFO,
+         .color_format = src_hw_fmt,
+         .tile_mode = TILE6_2,
+         .color_swap = WZYX,
+@@ -1270,8 +1269,8 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+         .unk20 = true,
+         .unk22 = true,
+     );
+-    const auto src_size = TPL1_A2D_SRC_TEXTURE_SIZE(A7XX, .width = render_w, .height = render_h);
+-    const auto src_pitch = TPL1_A2D_SRC_TEXTURE_PITCH(A7XX, .pitch = bin_w * gmem_cpp);
++    const auto src_size = NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_SRC_TEXTURE_SIZE, .width = render_w, .height = render_h);
++    const auto src_pitch = NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_SRC_TEXTURE_PITCH, .pitch = bin_w * gmem_cpp);
+     const uint32_t src_regs[5] = {
+         static_cast<uint32_t>(src_info.value),
+         static_cast<uint32_t>(src_size.value),
+@@ -1282,7 +1281,7 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+     st = writer.emit_pkt4(src_info.reg, src_regs, 5);
+     if (st != NM_EMIT_OK) return st;
+ 
+-    const uint32_t src_flag_reg = __TPL1_A2D_SRC_TEXTURE_FLAG_BASE<A7XX>({}).reg;
++    const uint32_t src_flag_reg = NM_PM4_TMPL_A7_A8(writer.is_a8xx(), __TPL1_A2D_SRC_TEXTURE_FLAG_BASE, {}).reg;
+     const uint32_t zero_flags[3] = {0u, 0u, 0u};
+     st = writer.emit_pkt4(src_flag_reg, zero_flags, 3);
+     if (st != NM_EMIT_OK) return st;
+@@ -1298,6 +1297,11 @@ NmEmitStatus emit_gmem_store_cp_blit_resolve(nm::pm4::IbWriter &writer,
+     if (st != NM_EMIT_OK) return st;
+ 
+     const uint32_t blit_w = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
++    if (writer.is_a8xx()) {
++        // OPD2511 M6.2: A8XX-only TPL1_A2D_FILTER_CNTL (0xb2d7), default 0 (raw / nearest copy).
++        st = writer.emit_reg32(TPL1_A2D_FILTER_CNTL(A8XX, .dword = 0u));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.emit_pkt7(CP_BLIT, &blit_w, 1);
+     if (st != NM_EMIT_OK) return st;
+ 
+@@ -1800,11 +1804,11 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+ 
+     if (!skip_ccu_setup) {
+         // tu7_emit_tile_render_begin_regs (tu_cmd_buffer.cc:1562-1566): ALL targets in GMEM!
+-        const auto buf_cntl = RB_BUFFER_CNTL(A7XX, .dword = 0u);
+-        const auto clear_tgt = RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_GMEM);
++        const auto buf_cntl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_BUFFER_CNTL, .dword = 0u);
++        const auto clear_tgt = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CLEAR_TARGET, .clear_mode = CLEAR_MODE_GMEM);
+         // OPD2511 M2.6: GRAS_BIN_FOVEAT moved 0x8008 (A7XX) -> 0x8206 (A8XX).
+         const auto gras_fov = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_BIN_FOVEAT, .dword = 0u);
+-        const auto rb_fov = RB_BIN_FOVEAT(A7XX, .dword = 0u);
++        const auto rb_fov = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_BIN_FOVEAT, .dword = 0u);
+         st = writer.emit_a750_vpc_attr_buf(true, concurrent_bin);
+         if (st != NM_EMIT_OK) return st;
+         st = writer.emit_reg32(buf_cntl);
+@@ -1823,18 +1827,21 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_LOCAL, &skip_ib2_off, 1);
+     if (st != NM_EMIT_OK) return st;
+ 
+-    const auto rb_render = RB_RENDER_CNTL(
++    // OPD2511 M6.2: Mesa tu6_emit_render_cntl<A8XX> is an EMPTY specialisation (same policy as
++    // M2.5 in sysmem_3d.cpp): the A8XX stream never writes RB/GRAS_SU/SP_RENDER_CNTL from CP.
++    // Yield a zero reg_pair on A8XX so the rp_pkt4 loop below skips them.
++    const auto rb_render = writer.is_a8xx() ? fd_reg_pair{} : RB_RENDER_CNTL(
+         A7XX,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+     );
+-    const auto gras_render_init = GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false);
+-    const auto sp_render_init = SP_RENDER_CNTL(A7XX, .fs_disable = false);
++    const auto gras_render_init = writer.is_a8xx() ? fd_reg_pair{} : GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false);
++    const auto sp_render_init = writer.is_a8xx() ? fd_reg_pair{} : SP_RENDER_CNTL(A7XX, .fs_disable = false);
+     const auto fb_prim_mode =
+-        writer.is_a750() ? FLUSH_PER_OVERLAP_AND_OVERWRITE : FLUSH_PER_OVERLAP;
+-    const auto gras_sc = GRAS_SC_CNTL(
+-        A7XX,
++        (writer.is_a750() || writer.is_a8xx()) ? FLUSH_PER_OVERLAP_AND_OVERWRITE : FLUSH_PER_OVERLAP;
++    // OPD2511 M6.2: GRAS_SC_CNTL moved 0x80a0 (A7XX) -> 0x8230 (A8XX).
++    const auto gras_sc = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_CNTL,
+         .single_prim_mode = raster_order_feedback ? fb_prim_mode : NO_FLUSH,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+@@ -1886,7 +1893,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     st = emit_metal_default_dynamic_state(writer, rp.render_width, rp.render_height, NM_DYN_RESET_ALL);
+     if (st != NM_EMIT_OK) return st;
+     const auto rb_dither = A6XX_RB_DITHER_CNTL(.dword = 0u);
+-    const auto sp_dither = SP_DITHER_CNTL(A7XX, .dword = 0u);
++    const auto sp_dither = NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_DITHER_CNTL, .dword = 0u);
+     const uint32_t arr_sz = (rp.reserved > 1u) ? std::min<uint32_t>(rp.reserved - 1u, 2047u) : 0u;
+     // OPD2511 M2.6: GRAS_CL_ARRAY_SIZE moved 0x8004 (A7XX) -> 0x8204 (A8XX).
+     const auto array_sz = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_CL_ARRAY_SIZE, .gras_cl_array_size = arr_sz);
+@@ -1905,6 +1912,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         gras_z_plane,
+     };
+     for (const auto &r : rp_pkt4) {
++        if (r.reg == 0u) continue; // A8XX: register intentionally not written on this chip
+         st = writer.emit_reg32(r);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -1952,8 +1960,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             // Mesa fd6_pipe2swap (#225.1): tiled/UBWC always uses WZYX so CCU & TPL1 agree.
+             const enum a3xx_color_swap eff_sw = (tile != TILE6_LINEAR) ? WZYX : sw;
+             const uint64_t pixel_va = is_ubwc ? c_pixel_va : att.va;
+-            const auto info = RB_MRT_BUF_INFO(
+-                A7XX, i, .color_format = hw_fmt, .color_tile_mode = tile,
++            const auto info = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_MRT_BUF_INFO,
++                i, .color_format = hw_fmt, .color_tile_mode = tile,
+                 .color_swap = eff_sw, .losslesscompen = is_ubwc);
+             const auto pitch = A6XX_RB_MRT_PITCH(i, .rb_mrt_pitch = att.stride_bytes);
+             const uint32_t arr_pitch = is_ubwc
+@@ -2041,8 +2049,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             const uint32_t st_pitch_val = is_tiled63 ? tiled.pixel_pitch : 0u;
+             const uint32_t st_apitch_val = is_tiled63 ? tiled.layer_size : 0u;
+ 
+-            const auto dinfo = RB_DEPTH_BUFFER_INFO(
+-                A7XX, .depth_format = DEPTH6_32, .tilemode = TILE6_3, .losslesscompen = false);
++            const auto dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_DEPTH_BUFFER_INFO,
++                .depth_format = DEPTH6_32, .tilemode = TILE6_3, .losslesscompen = false);
+             // OPD2511 M2.6: GRAS_SU_DEPTH_BUFFER_INFO moved 0x8098 (A7XX) -> 0x808d (A8XX).
+             const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = DEPTH6_32);
+             const auto dpitch = A6XX_RB_DEPTH_BUFFER_PITCH(.rb_depth_buffer_pitch = st_pitch_val);
+@@ -2066,8 +2074,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             st = writer.emit_pkt4(dflag_base.reg, df_zero, 3);
+             if (st != NM_EMIT_OK) return st;
+ 
+-            const auto st_info = RB_STENCIL_BUFFER_INFO(
+-                A7XX, .separate_stencil = true, .tilemode = TILE6_3);
++            const auto st_info = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_STENCIL_BUFFER_INFO,
++                .separate_stencil = true, .tilemode = TILE6_3);
+             const auto st_pitch = A6XX_RB_STENCIL_BUFFER_PITCH(.rb_stencil_buffer_pitch = st_pitch_val);
+             const auto st_apitch = A6XX_RB_STENCIL_BUFFER_ARRAY_PITCH(.rb_stencil_buffer_array_pitch = st_apitch_val);
+             const auto st_base = pack_A6XX_RB_STENCIL_BUFFER_BASE({.qword = st_va});
+@@ -2088,8 +2096,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         const auto dtile = TILE6_3;
+         const uint64_t flag_va = is_ubwc ? ds_ubwc_fva : 0ULL;
+         const uint64_t pixel_va = is_ubwc ? ds_ubwc_pva : ds.va;
+-        const auto dinfo = RB_DEPTH_BUFFER_INFO(
+-            A7XX, .depth_format = dfmt, .tilemode = dtile, .losslesscompen = is_ubwc);
++        const auto dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_DEPTH_BUFFER_INFO,
++            .depth_format = dfmt, .tilemode = dtile, .losslesscompen = is_ubwc);
+         const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = dfmt);
+         const auto dpitch = A6XX_RB_DEPTH_BUFFER_PITCH(.rb_depth_buffer_pitch = ds.stride_bytes);
+         const uint32_t darr = is_ubwc
+@@ -2194,8 +2202,8 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+                     st_apitch_val = tiled.layer_size;
+                 }
+             }
+-            const auto st_info = RB_STENCIL_BUFFER_INFO(
+-                A7XX, .separate_stencil = true, .tilemode = TILE6_3);
++            const auto st_info = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_STENCIL_BUFFER_INFO,
++                .separate_stencil = true, .tilemode = TILE6_3);
+             const auto st_pitch = A6XX_RB_STENCIL_BUFFER_PITCH(.rb_stencil_buffer_pitch = st_pitch_val);
+             const auto st_apitch = A6XX_RB_STENCIL_BUFFER_ARRAY_PITCH(.rb_stencil_buffer_array_pitch = st_apitch_val);
+             const auto st_base = pack_A6XX_RB_STENCIL_BUFFER_BASE({.qword = st_va});
+@@ -2211,12 +2219,12 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             };
+             return writer.emit_pkt4(st_info.reg, st_regs, 6);
+         } else {
+-            st = writer.emit_reg32(RB_STENCIL_BUFFER_INFO(A7XX, .dword = 0u));
++            st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_STENCIL_BUFFER_INFO, .dword = 0u));
+             if (st != NM_EMIT_OK) return st;
+             return writer.emit_reg32(A6XX_RB_STENCIL_GMEM_BASE(.dword = 0u));
+         }
+     } else {
+-        const auto dinfo = RB_DEPTH_BUFFER_INFO(A7XX, .depth_format = DEPTH6_NONE, .tilemode = TILE6_LINEAR);
++        const auto dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_DEPTH_BUFFER_INFO, .depth_format = DEPTH6_NONE, .tilemode = TILE6_LINEAR);
+         const auto gras_dinfo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SU_DEPTH_BUFFER_INFO, .depth_format = DEPTH6_NONE);
+         const auto dgmem = A6XX_RB_DEPTH_GMEM_BASE(.dword = 0u);
+         const auto dflag_base = pack_A6XX_RB_DEPTH_FLAG_BUFFER_BASE({.qword = 0u});
+@@ -2229,7 +2237,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         const uint32_t df_zero[3] = {0u, 0u, 0u};
+         st = writer.emit_pkt4(dflag_base.reg, df_zero, 3);
+         if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_reg32(RB_STENCIL_BUFFER_INFO(A7XX, .dword = 0u));
++        st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_STENCIL_BUFFER_INFO, .dword = 0u));
+         if (st != NM_EMIT_OK) return st;
+         return writer.emit_reg32(A6XX_RB_STENCIL_GMEM_BASE(.dword = 0u));
+     }
+@@ -2431,20 +2439,42 @@ NmEmitStatus emit_gmem_binning_pass_begin(IbWriter &writer,
+         .buffers_location = BUFFERS_IN_GMEM,
+         .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_LATE_Z,
+     );
+-    const auto res_cntl3 = RB_RESOLVE_CNTL_3(A7XX, .binw = plan.bin_w, .binh = plan.bin_h);
++    // OPD2511 M6.2: A8XX RB_RESOLVE_CNTL_3 packs BINW/BINH as a8xx_bin_size (BINH << 16, not << 8).
++    const auto res_cntl3 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_RESOLVE_CNTL_3, .binw = plan.bin_w, .binh = plan.bin_h);
+     st = writer.emit_reg32(gras_bin);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(rb_cntl);
+     if (st != NM_EMIT_OK) return st;
++    // OPD2511 M6.2: A8XX tu6_emit_bin_size() extra registers (Mesa tu_cmd_buffer.cc:974-995,
++    // CHIP >= A8XX): TPL1/SP bin size + 8x RB_MRT_GMEM_DIMENSION + RB depth/stencil GMEM
++    // dimension. GMEM programs the real bin extents (sysmem render begin uses 0,0).
++    if (writer.is_a8xx()) {
++        st = writer.emit_reg32(TPL1_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(TPL1_A2D_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(SP_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        for (uint32_t i = 0; i < 8u; ++i) {
++            st = writer.emit_reg32(RB_MRT_GMEM_DIMENSION_REG(A8XX, i, .width = plan.bin_w, .height = plan.bin_h));
++            if (st != NM_EMIT_OK) return st;
++        }
++        st = writer.emit_reg32(RB_DEPTH_GMEM_DIMENSION(A8XX, .width = plan.bin_w, .height = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(RB_STENCIL_GMEM_DIMENSION(A8XX, .width = plan.bin_w, .height = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.emit_reg32(res_cntl3);
+     if (st != NM_EMIT_OK) return st;
+ 
+     const uint32_t wx2 = std::min<uint32_t>(rp.render_width, 16384u) - 1u;
+     const uint32_t wy2 = std::min<uint32_t>(rp.render_height, 16384u) - 1u;
+-    const auto win_tl = GRAS_SC_WINDOW_SCISSOR_TL(A7XX, .x = 0, .y = 0);
+-    const auto win_br = GRAS_SC_WINDOW_SCISSOR_BR(A7XX, .x = wx2, .y = wy2);
+-    const auto a2d_tl = GRAS_A2D_SCISSOR_TL(A7XX, .x = 0, .y = 0);
+-    const auto a2d_br = GRAS_A2D_SCISSOR_BR(A7XX, .x = wx2, .y = wy2);
++    // OPD2511 M6.2: GRAS_SC_WINDOW_SCISSOR_{TL,BR} moved 0x80f0/0x80f1 -> 0x8235/0x8236 and
++    // GRAS_A2D_SCISSOR_{TL,BR} moved 0x840a/0x840b -> 0x8507/0x8508 on A8XX.
++    const auto win_tl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_WINDOW_SCISSOR_TL, .x = 0, .y = 0);
++    const auto win_br = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_WINDOW_SCISSOR_BR, .x = wx2, .y = wy2);
++    const auto a2d_tl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SCISSOR_TL, .x = 0, .y = 0);
++    const auto a2d_br = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SCISSOR_BR, .x = wx2, .y = wy2);
+     const uint32_t win_sc[2] = {static_cast<uint32_t>(win_tl.value), static_cast<uint32_t>(win_br.value)};
+     const uint32_t a2d_sc[2] = {static_cast<uint32_t>(a2d_tl.value), static_cast<uint32_t>(a2d_br.value)};
+     st = writer.emit_pkt4(win_tl.reg, win_sc, 2);
+@@ -2468,7 +2498,8 @@ NmEmitStatus emit_gmem_binning_pass_begin(IbWriter &writer,
+     if (st != NM_EMIT_OK) return st;
+ 
+     // 3. Emit VSC pipe table & stream strides/lengths (Mesa tu_cmd_buffer.cc:2621-2642).
+-    st = writer.emit_reg32(VSC_BIN_SIZE(A7XX, .binw = plan.bin_w, .binh = plan.bin_h));
++    // OPD2511 M6.2: A8XX VSC_BIN_SIZE packs BINH << 16 (a8xx_bin_size), not << 8.
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), VSC_BIN_SIZE, .binw = plan.bin_w, .binh = plan.bin_h));
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(A6XX_VSC_EXPANDED_BIN_CNTL(.nx = plan.tile_count_x, .ny = plan.tile_count_y));
+     if (st != NM_EMIT_OK) return st;
+@@ -2493,7 +2524,7 @@ NmEmitStatus emit_gmem_binning_pass_begin(IbWriter &writer,
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(A6XX_SP_PS_CONFIG(.enabled = false));
+     if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(SP_PS_CONST_CONFIG(A7XX, .constlen = 4u, .enabled = false));
++    st = writer.emit_reg32(NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_PS_CONST_CONFIG, .constlen = 4u, .enabled = false));
+     if (st != NM_EMIT_OK) return st;
+ 
+     st = emit_event_write7(writer, VSC_BINNING_START);
+@@ -2728,24 +2759,45 @@ NmEmitStatus emit_gmem_tile_begin(IbWriter &writer,
+         .buffers_location = BUFFERS_IN_GMEM,
+         .lrz_feedback_zmode_mask = gmem_lrz_feedback_mask,
+     );
+-    const auto res_cntl3 = RB_RESOLVE_CNTL_3(A7XX, .binw = plan.bin_w, .binh = plan.bin_h);
++    // OPD2511 M6.2: A8XX RB_RESOLVE_CNTL_3 uses a8xx_bin_size (BINH << 16).
++    const auto res_cntl3 = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_RESOLVE_CNTL_3, .binw = plan.bin_w, .binh = plan.bin_h);
+     const auto vfd_mode = A6XX_VFD_RENDER_MODE(.render_mode = RENDERING_PASS);
+ 
+-    const auto win_tl = GRAS_SC_WINDOW_SCISSOR_TL(A7XX, .x = x1, .y = y1);
+-    const auto win_br = GRAS_SC_WINDOW_SCISSOR_BR(A7XX, .x = x2, .y = y2);
+-    const auto a2d_tl = GRAS_A2D_SCISSOR_TL(A7XX, .x = x1, .y = y1);
+-    const auto a2d_br = GRAS_A2D_SCISSOR_BR(A7XX, .x = x2, .y = y2);
++    // OPD2511 M6.2: GRAS_SC_WINDOW_SCISSOR_{TL,BR} moved 0x80f0/0x80f1 -> 0x8235/0x8236 and
++    // GRAS_A2D_SCISSOR_{TL,BR} moved 0x840a/0x840b -> 0x8507/0x8508 on A8XX.
++    const auto win_tl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_WINDOW_SCISSOR_TL, .x = x1, .y = y1);
++    const auto win_br = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_WINDOW_SCISSOR_BR, .x = x2, .y = y2);
++    const auto a2d_tl = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SCISSOR_TL, .x = x1, .y = y1);
++    const auto a2d_br = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_A2D_SCISSOR_BR, .x = x2, .y = y2);
+ 
+     const auto rb_wo = A6XX_RB_WINDOW_OFFSET(.x = x1, .y = y1);
+     const auto rbr_wo = A6XX_RB_RESOLVE_WINDOW_OFFSET(.x = x1, .y = y1);
+-    const auto sp_wo = SP_WINDOW_OFFSET(A7XX, .x = x1, .y = y1);
++    // OPD2511 M6.2: SP_WINDOW_OFFSET moved 0xab21 (A7XX) -> 0xab07 (A8XX).
++    const auto sp_wo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_WINDOW_OFFSET, .x = x1, .y = y1);
+     const auto tpl_wo = A6XX_TPL1_WINDOW_OFFSET(.x = x1, .y = y1);
+-    const auto tpla_wo = TPL1_A2D_WINDOW_OFFSET(A7XX, .x = x1, .y = y1);
++    const auto tpla_wo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_WINDOW_OFFSET, .x = x1, .y = y1);
+ 
+     st = writer.emit_reg32(gras_bin);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(rb_cntl);
+     if (st != NM_EMIT_OK) return st;
++    // OPD2511 M6.2: A8XX tu6_emit_bin_size() extra registers (same set as binning pass begin).
++    if (writer.is_a8xx()) {
++        st = writer.emit_reg32(TPL1_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(TPL1_A2D_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(SP_BIN_SIZE(A8XX, .binw = plan.bin_w, .binh = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        for (uint32_t i = 0; i < 8u; ++i) {
++            st = writer.emit_reg32(RB_MRT_GMEM_DIMENSION_REG(A8XX, i, .width = plan.bin_w, .height = plan.bin_h));
++            if (st != NM_EMIT_OK) return st;
++        }
++        st = writer.emit_reg32(RB_DEPTH_GMEM_DIMENSION(A8XX, .width = plan.bin_w, .height = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(RB_STENCIL_GMEM_DIMENSION(A8XX, .width = plan.bin_w, .height = plan.bin_h));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.emit_reg32(res_cntl3);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(vfd_mode);
+@@ -3668,8 +3720,7 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+               .depth_offset = 0,
+               .color_cache_size = CCU_CACHE_SIZE_FULL,
+               .color_offset = 0x180000u);
+-    const auto buf_sys = RB_BUFFER_CNTL(
+-        A7XX,
++    const auto buf_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_BUFFER_CNTL,
+         .z_sysmem = true,
+         .s_sysmem = true,
+         .rt0_sysmem = true,
+@@ -3681,7 +3732,7 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+         .rt6_sysmem = true,
+         .rt7_sysmem = true,
+     );
+-    const auto clear_sys = RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_SYSMEM);
++    const auto clear_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_CLEAR_TARGET, .clear_mode = CLEAR_MODE_SYSMEM);
+     const auto gras_bin_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), GRAS_SC_BIN_CNTL,
+         .binw = 0,
+         .binh = 0,
+@@ -3696,12 +3747,12 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+         .buffers_location = BUFFERS_IN_SYSMEM,
+         .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_OR_EARLY_Z_LATE_Z,
+     );
+-    const auto res_cntl3_sys = RB_RESOLVE_CNTL_3(A7XX, .binw = 0, .binh = 0);
++    const auto res_cntl3_sys = NM_PM4_PACK_A7_A8(writer.is_a8xx(), RB_RESOLVE_CNTL_3, .binw = 0, .binh = 0);
+     const auto rb_wo = A6XX_RB_WINDOW_OFFSET(.x = 0, .y = 0);
+     const auto rbr_wo = A6XX_RB_RESOLVE_WINDOW_OFFSET(.x = 0, .y = 0);
+-    const auto sp_wo = SP_WINDOW_OFFSET(A7XX, .x = 0, .y = 0);
++    const auto sp_wo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), SP_WINDOW_OFFSET, .x = 0, .y = 0);
+     const auto tpl_wo = A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0);
+-    const auto tpla_wo = TPL1_A2D_WINDOW_OFFSET(A7XX, .x = 0, .y = 0);
++    const auto tpla_wo = NM_PM4_PACK_A7_A8(writer.is_a8xx(), TPL1_A2D_WINDOW_OFFSET, .x = 0, .y = 0);
+ 
+     st = writer.emit_reg32(ccu_sys);
+     if (st != NM_EMIT_OK) return st;
+@@ -3716,6 +3767,24 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(rb_cntl_sys);
+     if (st != NM_EMIT_OK) return st;
++    // OPD2511 M6.2: restore the A8XX tu6_emit_bin_size() extra registers to the canonical
++    // SYSMEM state (binw = binh = 0), matching sysmem_3d.cpp emit_sysmem_render_pass_begin_mrt.
++    if (writer.is_a8xx()) {
++        st = writer.emit_reg32(TPL1_BIN_SIZE(A8XX, .binw = 0u, .binh = 0u));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(TPL1_A2D_BIN_SIZE(A8XX, .binw = 0u, .binh = 0u));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(SP_BIN_SIZE(A8XX, .binw = 0u, .binh = 0u));
++        if (st != NM_EMIT_OK) return st;
++        for (uint32_t i = 0; i < 8u; ++i) {
++            st = writer.emit_reg32(RB_MRT_GMEM_DIMENSION_REG(A8XX, i, .width = 0u, .height = 0u));
++            if (st != NM_EMIT_OK) return st;
++        }
++        st = writer.emit_reg32(RB_DEPTH_GMEM_DIMENSION(A8XX, .width = 0u, .height = 0u));
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_reg32(RB_STENCIL_GMEM_DIMENSION(A8XX, .width = 0u, .height = 0u));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.emit_reg32(res_cntl3_sys);
+     if (st != NM_EMIT_OK) return st;
+ 
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+index cd08206..b2832ac 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_test.cpp
+@@ -12,6 +12,7 @@
+ #include "pm4_a740/ib_writer.hpp"
+ #include "pm4_a740/descriptors_a740.h"
+ #include "pm4_a740/pm4_a740_cabi.h"
++#include "pm4_a740/ubwc_a740.h"
+ #include "a8xx_reg_allowlist.h"
+ 
+ 
+@@ -556,6 +557,250 @@ static void test_m42_mip_pitch_and_ccu() {
+     std::printf("PASS: M4.2 mip pitch alignment + A8XX CCU config-once/clean-before-invalidate/submit-end-clean\n");
+ }
+ 
++// ---------- OPD2511 M6.2: A8XX GMEM binning / tile / A2D resolve register port ----------
++// gmem_a740.cpp used to hard-code A7XX pack variants. On Adreno 840 those registers moved
++// (GRAS_SC_CNTL 0x80a0->0x8230, GRAS_SC_WINDOW_SCISSOR 0x80f0/1->0x8235/6, GRAS_A2D_* 0x84xx->0x85xx,
++// SP_WINDOW_OFFSET 0xab21->0xab07), RB_RESOLVE_CNTL_3/VSC_BIN_SIZE use a8xx_bin_size (BINH << 16),
++// and tu6_emit_bin_size<A8XX> adds 13 registers. This test emits full A840 GMEM passes and checks
++// every Type-4/CRB register against the A8XX allowlist and the CP_PROTECT table.
++static void test_m62_gmem_a8xx_regs() {
++    auto collect = [](const std::vector<uint32_t> &words, uint32_t reg, std::vector<uint32_t> *out) {
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t hdr = words[i];
++            const uint32_t type = hdr >> 28u;
++            if (type == 4u) {
++                const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++                const uint32_t cnt = hdr & 0x7Fu;
++                for (uint32_t k = 0; k < cnt && i + 1u + k < words.size(); ++k) {
++                    if (base + k == reg) out->push_back(words[i + 1u + k]);
++                }
++                i += 1u + cnt;
++            } else if (type == 7u) {
++                const uint32_t op = (hdr >> 16u) & 0x7Fu;
++                const uint32_t cnt = hdr & 0x7FFFu;
++                if (op == CP_CONTEXT_REG_BUNCH) {
++                    for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
++                        if (i + 1u + k + 1u < words.size() && words[i + 1u + k] == reg)
++                            out->push_back(words[i + 2u + k]);
++                    }
++                }
++                i += 1u + cnt;
++            } else {
++                ++i;
++            }
++        }
++    };
++    auto has_reg = [&](const std::vector<uint32_t> &words, uint32_t reg) {
++        std::vector<uint32_t> v;
++        collect(words, reg, &v);
++        return !v.empty();
++    };
++    auto saw_value = [&](const std::vector<uint32_t> &words, uint32_t reg, uint32_t want) {
++        std::vector<uint32_t> v;
++        collect(words, reg, &v);
++        return std::find(v.begin(), v.end(), want) != v.end();
++    };
++    auto last_value = [&](const std::vector<uint32_t> &words, uint32_t reg) -> uint32_t {
++        std::vector<uint32_t> v;
++        collect(words, reg, &v);
++        assert(!v.empty());
++        return v.back();
++    };
++    auto check_a8xx_stream = [&](const char *label, const std::vector<uint32_t> &words) {
++        const uint32_t n = validate_a8xx_words(words);
++        if (g_cp_protect_hit_count != 0u) {
++            std::fprintf(stderr, "A840 M6.2 %s: %u register write(s) inside CP_PROTECT\n",
++                         label, g_cp_protect_hit_count);
++            assert(false);
++        }
++        static const uint32_t kForbidden[] = {
++            0x80a0u, 0x80f0u, 0x80f1u,                                              // GRAS_SC_CNTL / SC window scissor (A7XX)
++            0x8400u, 0x8401u, 0x8402u, 0x8403u, 0x8404u, 0x8405u, 0x8406u,          // GRAS_A2D_* (A7XX)
++            0x840au, 0x840bu,                                                        // GRAS_A2D_SCISSOR_* (A7XX)
++            0xab21u,                                                                 // SP_WINDOW_OFFSET (A7XX)
++            0x8801u, 0x8116u, 0xa9aau,                                               // RB/GRAS_SU/SP_RENDER_CNTL (Mesa A8XX emits none)
++            0x8e07u,                                                                 // RB_CCU_CNTL (CP_PROTECT)
++        };
++        for (uint32_t reg : kForbidden) {
++            if (has_reg(words, reg)) {
++                std::fprintf(stderr, "A840 M6.2 %s: A8XX GMEM stream wrote A7XX-only/protected reg 0x%05x\n",
++                             label, reg);
++                assert(false);
++            }
++        }
++        return n;
++    };
++
++    // 1) 4x MSAA UBWC color (512x512) + unaligned 1x UBWC resolve target (render 511x509) -> forces
++    //    the A2D CP_BLIT resolve path (emit_gmem_store_cp_blit_resolve) on A8XX.
++    {
++        const uint32_t W = 512u, H = 512u;
++        NmA740Ubwc4Layout msaa_ubwc{}, res_ubwc{};
++        assert(nm_a740_compute_ubwc4_layout(W, H, NM_FMT_BGRA8_UNORM, 4, 1, 1, &msaa_ubwc) == NM_EMIT_OK);
++        assert(nm_a740_compute_ubwc4_layout(W, H, NM_FMT_BGRA8_UNORM, 1, 1, 1, &res_ubwc) == NM_EMIT_OK);
++        NmRenderPassBeginPayload rp{};
++        rp.render_mode = NM_RENDER_MODE_GMEM;
++        rp.render_width = 511;
++        rp.render_height = 509;
++        rp.sample_count = 4;
++        rp.color_count = 1;
++        rp.colors[0].va = 0x0000000182000000ULL;
++        rp.colors[0].size_bytes = msaa_ubwc.total_bo_bytes;
++        rp.colors[0].width = W;
++        rp.colors[0].height = H;
++        rp.colors[0].stride_bytes = msaa_ubwc.pixel_pitch;
++        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[0].layout = NM_LAYOUT_UBWC_4;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_MULTISAMPLE_RESOLVE;
++        NmRenderPassAttachmentDesc res_att{};
++        res_att.va = 0x0000000182400000ULL;
++        res_att.size_bytes = res_ubwc.total_bo_bytes;
++        res_att.width = W;
++        res_att.height = H;
++        res_att.stride_bytes = res_ubwc.pixel_pitch;
++        res_att.pixel_format = NM_FMT_BGRA8_UNORM;
++        res_att.layout = NM_LAYOUT_UBWC_4;
++        res_att.load_action = NM_LOAD_ACTION_DONT_CARE;
++        res_att.store_action = NM_STORE_ACTION_STORE;
++
++        NmA740GmemTilePlan plan{};
++        assert(nm_a740_plan_gmem_tiles_mrt_for_chip(NM_ADRENO840_CHIP_ID, &rp, &res_att, 1u, &plan) == NM_EMIT_OK);
++        NmA740VscPlan vsc{};
++        assert(nm::pm4::plan_gmem_vsc_pipes(plan, vsc, NM_A740_VSC_MIN_BO_BYTES, NM_ADRENO840_CHIP_ID));
++
++        nm::pm4::IbLimits lim{};
++        lim.chip_id = NM_ADRENO840_CHIP_ID;
++        lim.emit_ib1_preamble = false;
++        nm::pm4::IbWriter w(lim);
++        assert(w.ensure_budget(16384u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_pass_preamble(w, rp, plan) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_binning_pass_begin(w, rp, plan, vsc, 0x00000001C0000000ULL) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_binning_pass_end(w, 0x00000001C0000000ULL, false, &vsc) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_tile_begin(w, rp, plan, 0u, 0u, 0u, 0u, 0u, false, nullptr, &vsc) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_tile_end_mrt(w, rp, plan, &res_att, 1u, nullptr, true) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_pass_epilogue(w) == NM_EMIT_OK);
++        nm::pm4::SegmentedBatch sb{};
++        assert(w.finish(sb) == NM_EMIT_OK);
++        const uint32_t checked = check_a8xx_stream("msaa-cpblit", sb.words);
++        assert(checked > 100u);
++        const auto &words = sb.words;
++
++        // A8XX a8xx_bin_size layout: BINW = bin_w >> 5 [9:0], BINH = bin_h >> 4 [26:16].
++        const uint32_t exp_bin =
++            ((plan.bin_w >> 5u) & 0x3FFu) | (((plan.bin_h >> 4u) & 0x7FFu) << 16u);
++        assert(saw_value(words, 0x88d3u, exp_bin));                 // RB_RESOLVE_CNTL_3 (A8XX bin-size layout)
++        assert(last_value(words, 0x88d3u) == 0u);                   // epilogue restores binw=binh=0
++        assert(saw_value(words, 0x0c02u, exp_bin));                 // VSC_BIN_SIZE (A8XX bin-size layout)
++        assert(saw_value(words, 0xb304u, exp_bin));                 // TPL1_BIN_SIZE
++        assert(saw_value(words, 0xb2d6u, exp_bin));                 // TPL1_A2D_BIN_SIZE
++        assert(saw_value(words, 0xab06u, exp_bin));                 // SP_BIN_SIZE
++        assert(last_value(words, 0xb304u) == 0u);
++        assert(last_value(words, 0xb2d6u) == 0u);
++        assert(last_value(words, 0xab06u) == 0u);
++        // RB_MRT_GMEM_DIMENSION[0..7], RB_DEPTH/STENCIL_GMEM_DIMENSION: width=bin_w, height=bin_h.
++        const uint32_t exp_dim = (plan.bin_w & 0x7FFFu) | ((plan.bin_h & 0x7FFFu) << 16u);
++        for (uint32_t i = 0; i < 8u; ++i) {
++            assert(saw_value(words, 0x8930u + i, exp_dim));
++            assert(last_value(words, 0x8930u + i) == 0u);
++        }
++        assert(saw_value(words, 0x8813u, exp_dim));
++        assert(saw_value(words, 0x8814u, exp_dim));
++        assert(last_value(words, 0x8813u) == 0u);
++        assert(last_value(words, 0x8814u) == 0u);
++
++        // A8XX bin/cntl layout on GRAS_SC_BIN_CNTL (0x8231) and RB_CNTL (0x8800): BINW [9:0],
++        // RENDER_MODE [13:11], BINH [26:16].
++        std::vector<uint32_t> bin_cntl_vals;
++        collect(words, 0x8231u, &bin_cntl_vals);
++        assert(bin_cntl_vals.size() >= 2u);
++        const uint32_t exp_bin_binning = static_cast<uint32_t>(GRAS_SC_BIN_CNTL(A8XX,
++            .binw = plan.bin_w, .binh = plan.bin_h, .render_mode = BINNING_PASS,
++            .buffers_location = BUFFERS_IN_GMEM,
++            .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_LATE_Z).value);
++        const uint32_t exp_bin_tile = static_cast<uint32_t>(GRAS_SC_BIN_CNTL(A8XX,
++            .binw = plan.bin_w, .binh = plan.bin_h, .render_mode = RENDERING_PASS,
++            .buffers_location = BUFFERS_IN_GMEM,
++            .lrz_feedback_zmode_mask = LRZ_FEEDBACK_EARLY_Z_OR_EARLY_Z_LATE_Z).value);
++        assert(std::find(bin_cntl_vals.begin(), bin_cntl_vals.end(), exp_bin_binning) != bin_cntl_vals.end());
++        assert(std::find(bin_cntl_vals.begin(), bin_cntl_vals.end(), exp_bin_tile) != bin_cntl_vals.end());
++        // A8XX a8xx_bin_cntl: BINW = bin_w >> 5 [9:0], BINH = bin_h >> 4 [26:16].
++        assert((exp_bin_tile & 0x3FFu) == ((plan.bin_w >> 5u) & 0x3FFu));
++        assert(((exp_bin_tile >> 16u) & 0x7FFu) == ((plan.bin_h >> 4u) & 0x7FFu));
++        assert(has_reg(words, 0x8800u));                            // RB_CNTL
++        // A8XX moved GRAS/SP offsets present, A7XX ones absent (checked above).
++        assert(has_reg(words, 0x8230u));                            // GRAS_SC_CNTL (A8XX)
++        assert(has_reg(words, 0x8235u) && has_reg(words, 0x8236u)); // GRAS_SC_WINDOW_SCISSOR_TL/BR
++        assert(has_reg(words, 0x8507u) && has_reg(words, 0x8508u)); // GRAS_A2D_SCISSOR_TL/BR
++        assert(has_reg(words, 0xab07u));                            // SP_WINDOW_OFFSET (A8XX)
++        assert(has_reg(words, 0xb2d1u));                            // TPL1_A2D_WINDOW_OFFSET
++        assert(has_reg(words, 0x8206u));                            // GRAS_BIN_FOVEAT (A8XX)
++        assert(has_reg(words, 0x8204u));                            // GRAS_CL_ARRAY_SIZE (A8XX)
++        assert(has_reg(words, 0x8089u));                            // GRAS_SU_DEPTH_PLANE_CNTL (A8XX)
++        assert(has_reg(words, 0x8232u) && has_reg(words, 0x8233u) && has_reg(words, 0x8237u));
++        assert(has_reg(words, 0x8103u));                            // GRAS_LRZ_MRT_BUFFER_INFO_0 (A8XX)
++        assert(has_reg(words, 0x9305u));                            // VPC_SO_OVERRIDE (A8XX)
++        // A2D CP_BLIT resolve path (0x85xx + A8XX-only TPL1_A2D_FILTER_CNTL 0xb2d7).
++        assert(has_reg(words, 0x8500u));                            // GRAS_A2D_BLT_CNTL (A8XX)
++        for (uint32_t r = 0x8501u; r <= 0x8506u; ++r) assert(has_reg(words, r));
++        assert(has_reg(words, 0xb2d7u));                            // TPL1_A2D_FILTER_CNTL (A8XX-only)
++        assert(has_reg(words, 0xb2d2u));                            // TPL1_A2D_BLT_CNTL
++        assert(has_reg(words, 0xa9bfu));                            // SP_A2D_OUTPUT_INFO
++        assert(has_reg(words, 0xb2c0u) && has_reg(words, 0xb2c1u) && has_reg(words, 0xb2c4u));
++        assert(has_reg(words, 0xb2cau));                            // TPL1_A2D_SRC_TEXTURE_FLAG_BASE lo
++        assert(has_reg(words, 0x8c17u));                            // RB_A2D_DEST_BUFFER_INFO
++    }
++
++    // 2) 1x linear GMEM color + memoryless Depth32F: exercises the depth/stencil buffer-info
++    //    A8XX pack paths (RB_DEPTH_BUFFER_INFO 0x8872, GRAS_SU_DEPTH_BUFFER_INFO 0x808d).
++    {
++        const uint32_t W = 256u, H = 256u;
++        NmRenderPassBeginPayload rp{};
++        rp.render_mode = NM_RENDER_MODE_GMEM;
++        rp.render_width = W;
++        rp.render_height = H;
++        rp.sample_count = 1;
++        rp.color_count = 1;
++        rp.colors[0].va = 0x0000000180000000ULL;
++        rp.colors[0].size_bytes = static_cast<uint64_t>(W) * 4u * H;
++        rp.colors[0].width = W;
++        rp.colors[0].height = H;
++        rp.colors[0].stride_bytes = W * 4u;
++        rp.colors[0].array_pitch_bytes = W * 4u * H;
++        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[0].layout = NM_LAYOUT_LINEAR;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++        rp.has_depth_stencil = 1;
++        rp.depth_stencil.va = 0; // memoryless GMEM depth
++        rp.depth_stencil.width = W;
++        rp.depth_stencil.height = H;
++        rp.depth_stencil.pixel_format = NM_FMT_DEPTH32_FLOAT;
++        rp.depth_stencil.layout = NM_LAYOUT_TILED_6_3;
++        rp.depth_stencil.load_action = NM_LOAD_ACTION_CLEAR;
++        rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
++        NmA740GmemTilePlan plan{};
++        assert(nm_a740_plan_gmem_tiles_mrt_for_chip(NM_ADRENO840_CHIP_ID, &rp, nullptr, 0u, &plan) == NM_EMIT_OK);
++        nm::pm4::IbLimits lim{};
++        lim.chip_id = NM_ADRENO840_CHIP_ID;
++        lim.emit_ib1_preamble = false;
++        nm::pm4::IbWriter w(lim);
++        assert(w.ensure_budget(8192u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_pass_preamble(w, rp, plan) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_tile_begin(w, rp, plan, 0u, 0u) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_tile_end(w, rp, plan) == NM_EMIT_OK);
++        assert(nm::pm4::emit_gmem_pass_epilogue(w) == NM_EMIT_OK);
++        nm::pm4::SegmentedBatch sb{};
++        assert(w.finish(sb) == NM_EMIT_OK);
++        (void)check_a8xx_stream("depth-linear", sb.words);
++        assert(has_reg(sb.words, 0x8872u));                         // RB_DEPTH_BUFFER_INFO
++        assert(has_reg(sb.words, 0x808du));                         // GRAS_SU_DEPTH_BUFFER_INFO (A8XX)
++        assert(has_reg(sb.words, 0x8881u));                         // RB_STENCIL_BUFFER_INFO
++    }
++
++    std::printf("PASS: M6.2 A840 GMEM binning/tile/A2D-resolve stream uses A8XX registers (0 CP_PROTECT, no A7XX offsets)\n");
++}
++
+ int main(int argc, char **argv) {
+     // ---------- A8XX sampler descriptor layout (a8xx_descriptors.xml) ----------
+     NmA740SamplerDescParams sp{};
+@@ -1316,5 +1561,6 @@ int main(int argc, char **argv) {
+                 seg.words.size(), checked, g_cp_protect_hit_count);
+     test_m210_sysmem_fb_fetch_packs_a8xx();
+     test_m42_mip_pitch_and_ccu();
++    test_m62_gmem_a8xx_regs();
+     return 0;
+ }
