@@ -1,0 +1,388 @@
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index 3d5367c..fe33078 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -1454,10 +1454,21 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+     // DW3 FMT/SWAP/SWIZ_* | DW4 TILE_MODE/FLAG/TILE_ALL/SRGB/FLAG_LO |
+     // DW5 FLAG_HI/FLAG_BUFFER_PITCH | DW6 LINE_OFFSET/MIN_LINE_OFFSET/MIPLVLS |
+     // DW7 ARRAY_SLICE_OFFSET/MIN_ARRAY_SLIZE_OFFSET | DW8 FLAG_ARRAY_PITCH/LOGW/LOGH |
+-    // DW9 MIN_LOD_CLAMP. A840 M2 supports single-plane only (multi-plane stays A7XX-only).
++    // DW9 MIN_LOD_CLAMP.
++    // OPD2511 M6.5: A8XX multi-plane YCbCr (NV12 420v/420f + P010) mirrors Mesa
++    // `fdl6_view_init<A8XX>` (fd6_view.cc DESC_MULTI_PLANE path) 1:1:
++    //   DW0 BASE_LO(Y) | DW1 BASE_HI(Y)/TYPE (no DEPTH) | DW2 WIDTH/HEIGHT/SAMPLES |
++    //   DW3 FMT/SWAP/SWIZ | DW4 TILE_MODE/SRGB/BASE_U_LO(UV) | DW5 BASE_U_HI(UV) |
++    //   DW6 TEX_LINE_OFFSET(Y pitch in bits)/MIPLVLS(0) |
++    //   DW7 UV_OFFSET_H/V (chroma midpoint) | DW8=0 (2-plane interleaves U/V) |
++    //   DW9 UV_PITCH(UV pitch).
++    // Mesa returns early for multi-plane: no DEPTH, MIN_LINE_OFFSET, ARRAY_SLICE_OFFSET,
++    // MIN_LOD_CLAMP, TILE_ALL or UBWC flag words.
+     if (chip_is_a8xx) {
+-        if (is_ycbcr_2plane) {
+-            return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        if (is_ycbcr_2plane &&
++            (params->stride_bytes > (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET__MASK >> 3u) ||
++             params->plane1_stride_bytes > (A8XX_TEX_MEMOBJ_9_UV_PITCH__MASK >> 11u))) {
++            return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
+         nm_a740_zero_descriptor(out_dwords);
+         const enum a8xx_tex_swiz sx = map_a8xx_tex_swiz(swiz_x);
+@@ -1465,6 +1476,36 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+         const enum a8xx_tex_swiz sz = map_a8xx_tex_swiz(swiz_z);
+         const enum a8xx_tex_swiz sw = map_a8xx_tex_swiz(swiz_w);
+         out_dwords[0] = A8XX_TEX_MEMOBJ_0_BASE_LO(static_cast<uint32_t>(pixel_va));
++        if (is_ycbcr_2plane) {
++            out_dwords[1] =
++                A8XX_TEX_MEMOBJ_1_BASE_HI(static_cast<uint32_t>((pixel_va >> 32u) & 0x1FFFFULL)) |
++                A8XX_TEX_MEMOBJ_1_TYPE(hw_type);
++            out_dwords[2] =
++                A8XX_TEX_MEMOBJ_2_WIDTH(params->width) |
++                A8XX_TEX_MEMOBJ_2_HEIGHT(params->height) |
++                A8XX_TEX_MEMOBJ_2_SAMPLES(msaa);
++            out_dwords[3] =
++                A8XX_TEX_MEMOBJ_3_FMT(hw_fmt) |
++                A8XX_TEX_MEMOBJ_3_SWAP(eff_swap) |
++                A8XX_TEX_MEMOBJ_3_SWIZ_X(sx) |
++                A8XX_TEX_MEMOBJ_3_SWIZ_Y(sy) |
++                A8XX_TEX_MEMOBJ_3_SWIZ_Z(sz) |
++                A8XX_TEX_MEMOBJ_3_SWIZ_W(sw);
++            out_dwords[4] =
++                A8XX_TEX_MEMOBJ_4_TILE_MODE(tile) |
++                (srgb ? A8XX_TEX_MEMOBJ_4_SRGB : 0u) |
++                A8XX_TEX_MEMOBJ_4_BASE_U_LO(static_cast<uint32_t>(params->plane1_gpu_va));
++            out_dwords[5] = A8XX_TEX_MEMOBJ_5_BASE_U_HI(
++                static_cast<uint32_t>((params->plane1_gpu_va >> 32u) & 0x1FFFFULL));
++            out_dwords[6] =
++                A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(static_cast<uint32_t>(params->stride_bytes) * 8u) |
++                A8XX_TEX_MEMOBJ_6_MIPLVLS(mips - 1u);
++            if (params->chroma_midpoint_x) out_dwords[7] |= A8XX_TEX_MEMOBJ_7_UV_OFFSET_H(0.25f);
++            if (params->chroma_midpoint_y) out_dwords[7] |= A8XX_TEX_MEMOBJ_7_UV_OFFSET_V(0.25f);
++            out_dwords[8] = 0u;
++            out_dwords[9] = A8XX_TEX_MEMOBJ_9_UV_PITCH(params->plane1_stride_bytes);
++            return NM_EMIT_OK;
++        }
+         out_dwords[1] =
+             A8XX_TEX_MEMOBJ_1_BASE_HI(static_cast<uint32_t>((pixel_va >> 32u) & 0x1FFFFULL)) |
+             A8XX_TEX_MEMOBJ_1_TYPE(hw_type) |
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 3c8d0e5..3480ec9 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1373,7 +1373,9 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     const uint32_t rh = static_cast<uint32_t>(nc.inline_args[2] & 0xFFFFFFFFu);
+                     if ((rh & 64u) != 0u) return false;
+                     if (!a740_ubwc_uche_ok && (rh & 2u) != 0u) return false;
+-                    if (limits.chip_id == NM_ADRENO750_CHIP_ID && (rh & 8u) != 0u) return false;
++                    // OPD2511 M6.5: heap-aliased barriers must end the CS lookahead on every
++                    // ubwc_coherency_quirk chip (A750 and A8XX), matching the A750-side rule.
++                    if (writer.has_ubwc_coherency_quirk() && (rh & 8u) != 0u) return false;
+                     continue;
+                 }
+                 case NM_CMD_SIGNAL_FENCE:
+@@ -10556,7 +10558,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     !writer.in_pass() &&
+                     dst_is_sp_only_or_generic &&
+                     (res_hints & 64u) == 0u &&
+-                    (!writer.is_a750() || (res_hints & 8u) == 0u) &&
++                    (!writer.has_ubwc_coherency_quirk() || (res_hints & 8u) == 0u) &&
+                     (a740_ubwc_uche_ok || (res_hints & 2u) == 0u) &&
+                     (a740_ubwc_uche_ok ? writer.is_pure_uche_or_image_dirty() : writer.is_pure_uche_dirty()) &&
+                     next_work_is_direct_compute(ci)) {
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 93a405d..31e58e1 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1621,7 +1621,10 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+         (!sDisableHazardSpFastSync && !is_explicit_untracked &&
+          (dirty_domains_ & NM_DIRTY_CP_MEM_WRITE) == 0u);
+     const bool heap_ok_for_sp = has_ubwc_coherency_quirk() ? !dirty_ccu_or_blit : ccu_ok_for_sp;
+-    const bool tex_ccu_ok_for_sp = is_a750() ? !dirty_ccu_or_blit : ccu_ok_for_sp;
++    // OPD2511 M6.5: 0020 converted heap_ok_for_sp but missed the paired texture gate; A8XX inherits
++    // ubwc_coherency_quirk (a7xx_gen3) and must take the A750 side here too (no Fast Path A while
++    // CCU/blit is dirty, otherwise dirty UCHE/UBWC lines are never cleaned/invalidated for SP).
++    const bool tex_ccu_ok_for_sp = has_ubwc_coherency_quirk() ? !dirty_ccu_or_blit : ccu_ok_for_sp;
+     const bool cs_to_cs_buf =
+         fast_sync &&
+         sp_buffer_stages &&
+@@ -1635,7 +1638,7 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+            (((resource_hints & 16u) != 0u) && !dirty_non_buf))) ||
+          (!sDisableCsTexUche &&
+           ((((resource_hints & 1u) != 0u) && ((resource_hints & 8u) == 0u) && tex_ccu_ok_for_sp) ||
+-           (!is_a750() && heap_ok_for_sp && ((resource_hints & 8u) != 0u)))));
++           (!has_ubwc_coherency_quirk() && heap_ok_for_sp && ((resource_hints & 8u) != 0u)))));
+     if (cs_to_cs_buf) {
+         if (log_fast_sync_enabled()) {
+             record_fs_hist(src_stages, dst_stages, resource_hints, dirty_domains_, false, false, true);
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index a224295..be73c40 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -16026,6 +16026,258 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
+     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
+ }
+ 
++// ---------- OPD2511 M6.5: A8XX multi-plane YCbCr (NV12 420v/420f + P010) descriptors ----------
++// Mirrors Mesa `fdl6_view_init<A8XX>` (fd6_view.cc DESC_MULTI_PLANE early-return path):
++//   DW0 BASE_LO(Y) | DW1 BASE_HI(Y)/TYPE (no DEPTH) | DW2 WIDTH/HEIGHT/SAMPLES |
++//   DW3 FMT/SWAP/SWIZ | DW4 TILE_MODE/SRGB/BASE_U_LO(UV) | DW5 BASE_U_HI(UV) |
++//   DW6 TEX_LINE_OFFSET(Y pitch in bits)/MIPLVLS(0) |
++//   DW7 UV_OFFSET_H/V (chroma midpoint) | DW8=0 (2-plane interleaves U/V) |
++//   DW9 UV_PITCH(UV pitch).
++// Kept in this LF test file (pm4_a8xx_test.cpp is CRLF in 0016 and cannot be touched by a pure-LF patch).
++static void test_m65_a8xx_ycbcr_2plane_descriptors() {
++    {
++        NmA740TextureDescParams yuv{};
++        yuv.gpu_va = 0x0000000108000000ULL;
++        yuv.plane1_gpu_va = 0x0000000108100000ULL;
++        yuv.width = 1920;
++        yuv.height = 1080;
++        yuv.depth_or_layers = 1;
++        yuv.stride_bytes = 1920;
++        yuv.plane1_stride_bytes = 1920;
++        yuv.mip_levels = 1;
++        yuv.sample_count = 1;
++        yuv.pixel_format = NM_FMT_YCBCR_420V;
++        yuv.layout = NM_LAYOUT_LINEAR;
++        yuv.tex_type = NM_A740_TEX_2D;
++        yuv.chroma_midpoint_x = 1;
++        yuv.chroma_midpoint_y = 1;
++        uint32_t yd[16] = {};
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yd) == NM_EMIT_OK);
++        // DW0 Y BASE_LO; DW1 Y BASE_HI|TYPE only (no DEPTH on multi-plane: Mesa early return).
++        assert(yd[0] == A8XX_TEX_MEMOBJ_0_BASE_LO(0x08000000u));
++        assert(yd[1] == (A8XX_TEX_MEMOBJ_1_BASE_HI(1u) | A8XX_TEX_MEMOBJ_1_TYPE(A6XX_TEX_2D)));
++        assert(yd[2] == (A8XX_TEX_MEMOBJ_2_WIDTH(1920u) | A8XX_TEX_MEMOBJ_2_HEIGHT(1080u) |
++                         A8XX_TEX_MEMOBJ_2_SAMPLES(MSAA_ONE)));
++        assert(yd[3] == (A8XX_TEX_MEMOBJ_3_FMT(FMT6_R8_G8B8_2PLANE_420_UNORM) |
++                         A8XX_TEX_MEMOBJ_3_SWAP(WZYX) |
++                         A8XX_TEX_MEMOBJ_3_SWIZ_X(A8XX_SWIZ_X) |
++                         A8XX_TEX_MEMOBJ_3_SWIZ_Y(A8XX_SWIZ_Y) |
++                         A8XX_TEX_MEMOBJ_3_SWIZ_Z(A8XX_SWIZ_Z) |
++                         A8XX_TEX_MEMOBJ_3_SWIZ_W(A8XX_SWIZ_W)));
++        // DW4 TILE_MODE|BASE_U_LO(UV VA low); DW5 BASE_U_HI(UV VA high).
++        assert(yd[4] == (A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_LINEAR) |
++                         A8XX_TEX_MEMOBJ_4_BASE_U_LO(0x08100000u)));
++        assert(yd[5] == A8XX_TEX_MEMOBJ_5_BASE_U_HI(1u));
++        // DW6 Y line offset in bits | MIPLVLS(0); no MIN_LINE_OFFSET.
++        assert(yd[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(1920u * 8u) |
++                         A8XX_TEX_MEMOBJ_6_MIPLVLS(0u)));
++        // DW7 UV midpoint offsets H=0.25 (bits 24-25) / V=0.25 (bits 26-27).
++        assert(yd[7] == (A8XX_TEX_MEMOBJ_7_UV_OFFSET_H(0.25f) | A8XX_TEX_MEMOBJ_7_UV_OFFSET_V(0.25f)));
++        assert(yd[7] == 0x05000000u);
++        // DW8=0 (2-plane interleaves U/V); DW9 UV_PITCH(plane1 stride), no MIN_LOD_CLAMP.
++        assert(yd[8] == 0u);
++        assert(yd[9] == A8XX_TEX_MEMOBJ_9_UV_PITCH(1920u));
++        // MIN_LOD_CLAMP (bits 19..30) is not packed on multi-plane; UV_PITCH overlaps its low
++        // bits (17..26), so only the high MIN_LOD_CLAMP bits 27..30 must stay zero.
++        assert((yd[9] & 0x78000000u) == 0u);
++        for (int i = 10; i < 16; ++i) assert(yd[i] == 0u);
++
++        // No chroma midpoint: DW7 stays zero (Mesa only sets UV offsets for MIDPOINT).
++        yuv.chroma_midpoint_x = 0;
++        yuv.chroma_midpoint_y = 0;
++        uint32_t yn[16] = {};
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yn) == NM_EMIT_OK);
++        assert(yn[7] == 0u);
++
++        // P010 (10-bit 2-plane, stride 3840) and 420f.
++        yuv.chroma_midpoint_x = 1;
++        yuv.chroma_midpoint_y = 1;
++        yuv.pixel_format = NM_FMT_YCBCR_P010;
++        yuv.stride_bytes = 3840;
++        yuv.plane1_stride_bytes = 3840;
++        uint32_t yp[16] = {};
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_OK);
++        assert((yp[3] & 0xFFu) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_P010));
++        assert(yp[6] == (A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET(3840u * 8u) | A8XX_TEX_MEMOBJ_6_MIPLVLS(0u)));
++        assert(yp[9] == A8XX_TEX_MEMOBJ_9_UV_PITCH(3840u));
++        yuv.pixel_format = NM_FMT_YCBCR_420F;
++        yuv.stride_bytes = 1920;
++        yuv.plane1_stride_bytes = 1920;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_OK);
++        assert((yp[3] & 0xFFu) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_R8_G8B8_2PLANE_420_UNORM));
++
++        // Rejections: UBWC/tiled layout, 3D, mips>1, misaligned UV VA/stride, UV pitch overflow.
++        yuv.layout = NM_LAYOUT_UBWC_4;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        yuv.layout = NM_LAYOUT_TILED_6_3;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        yuv.layout = NM_LAYOUT_LINEAR;
++        yuv.tex_type = NM_A740_TEX_3D;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        yuv.tex_type = NM_A740_TEX_2D;
++        yuv.mip_levels = 2;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_INVALID_ARGUMENT);
++        yuv.mip_levels = 1;
++        yuv.plane1_gpu_va = 0x0000000108100020ULL;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_INVALID_ALIGNMENT);
++        yuv.plane1_gpu_va = 0x0000000108100000ULL;
++        yuv.plane1_stride_bytes = 1920 + 32;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_INVALID_ALIGNMENT);
++        yuv.plane1_stride_bytes = 0x10000u; // 65536 > UV_PITCH max 65472 (64B aligned)
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_INVALID_ARGUMENT);
++        // 8 MiB+ Y stride overflows TEX_LINE_OFFSET (24 bits, in bits).
++        yuv.plane1_stride_bytes = 1920;
++        yuv.stride_bytes = 0x200000u;
++        assert(nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &yuv, nullptr, 0.0f, yp) == NM_EMIT_ERR_INVALID_ARGUMENT);
++    }
++    std::printf("PASS: M6.5 A8XX 2-plane YCbCr (NV12 420v/420f + P010) descriptor packing\n");
++}
++
++// ---------- OPD2511 M6.5: A8XX ubwc_coherency_quirk barrier fast-path isolation ----------
++// 0020 routed A8XX through has_ubwc_coherency_quirk() (A750 side of every UCHE/UBWC rule) but
++// missed the paired SP texture/heap gates (tex_ccu_ok_for_sp, heap-aliased clause) and the CS
++// lookahead gates. On A8XX a compute->compute barrier with a texture/heap hazard hint (bit 0,
++// non-UBWC) while CCU/blit is dirty used to take Fast Path A (WFI + CP_CCHE_INVALIDATE only),
++// skipping CCU clean and UCHE invalidate/clean. A8XX must now behave like A750:
++//   (a) hints bit 0 + dirty CCU Color/Image  -> full barrier (CACHE_CLEAN + CACHE_INVALIDATE7)
++//   (b) hints bit 0|3 (heap-aliased), clean CCU -> no Fast Path A
++//   (c) hints bit 0, clean CCU, pure UCHE dirty -> Fast Path A still valid (matches A750)
++//   (d) hints bit 1 (UBWC) is always rejected from Fast Path A on quirk chips.
++static void test_m65_a8xx_barrier_quirk_gates() {
++    auto env_off = [](const char *name) -> bool {
++        const char *e = std::getenv(name);
++        return e && e[0] != '\0' && e[0] != '0';
++    };
++    const bool fast_ok = !env_off("NATIVE_METAL_DISABLE_FAST_SYNC") &&
++                         !env_off("NATIVE_METAL_A8XX_FAST_SYNC") &&
++                         !env_off("NATIVE_METAL_DISABLE_CS_TEX_UCHE") &&
++                         !env_off("NATIVE_METAL_DISABLE_HAZARD_SP_FAST_SYNC") &&
++                         !env_off("NATIVE_METAL_DISABLE_SHADER_UCHE_FAST_SYNC") &&
++                         !env_off("NATIVE_METAL_DISABLE_UBWC_UCHE_COHERENT");
++    auto count_pkt7 = [](const std::vector<uint32_t> &words, uint8_t target_op) -> uint32_t {
++        uint32_t n = 0u;
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t h = words[i];
++            const uint32_t ty = (h >> 28u) & 0xFu;
++            if (ty == 7u) {
++                const uint8_t op = static_cast<uint8_t>((h >> 16u) & 0x7Fu);
++                const uint32_t cnt = h & 0x7FFFu;
++                if (op == target_op) ++n;
++                i += 1u + cnt;
++            } else if (ty == 4u) {
++                i += 1u + (h & 0x7Fu);
++            } else {
++                ++i;
++            }
++        }
++        return n;
++    };
++    auto count_ev7 = [](const std::vector<uint32_t> &words, enum vgt_event_type target_ev) -> uint32_t {
++        uint32_t n = 0u;
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t h = words[i];
++            const uint32_t ty = (h >> 28u) & 0xFu;
++            if (ty == 7u) {
++                const uint8_t op = static_cast<uint8_t>((h >> 16u) & 0x7Fu);
++                const uint32_t cnt = h & 0x7FFFu;
++                if (op == static_cast<uint8_t>(CP_EVENT_WRITE7) && cnt >= 1u && i + 1u < words.size()) {
++                    if ((words[i + 1u] & 0x3Fu) == static_cast<uint32_t>(target_ev)) ++n;
++                }
++                i += 1u + cnt;
++            } else if (ty == 4u) {
++                i += 1u + (h & 0x7Fu);
++            } else {
++                ++i;
++            }
++        }
++        return n;
++    };
++    struct Result {
++        uint32_t cche;
++        uint32_t inv7;
++        uint32_t clean;
++        uint32_t ccu_clean;
++    };
++    const uint32_t cs_args[4] = {0u, 1u, 1u, 1u};
++    auto run = [&](bool second_barrier, uint32_t hints, uint32_t dirty_mask) -> Result {
++        nm::pm4::IbLimits lim{};
++        lim.emit_ib1_preamble = false;
++        lim.chip_id = NM_ADRENO840_CHIP_ID;
++        nm::pm4::IbWriter w(lim);
++        assert(w.is_a8xx() && w.has_ubwc_coherency_quirk());
++        assert(w.ensure_budget(256, 0, 0, 0) == NM_EMIT_OK);
++        assert(w.emit_a740_barrier(true, true, true) == NM_EMIT_OK);
++        assert(w.emit_pkt7(CP_EXEC_CS, cs_args, 4) == NM_EMIT_OK);
++        if (second_barrier) {
++            w.mark_dirty(dirty_mask);
++            assert(w.emit_a740_barrier_ex(true, true, true, NM_STAGE_COMPUTE, NM_STAGE_COMPUTE, hints) ==
++                   NM_EMIT_OK);
++        }
++        nm::pm4::SegmentedBatch out{};
++        assert(w.finish(out) == NM_EMIT_OK);
++        return Result{count_pkt7(out.words, static_cast<uint8_t>(CP_CCHE_INVALIDATE)),
++                      count_ev7(out.words, CACHE_INVALIDATE7),
++                      count_ev7(out.words, CACHE_CLEAN),
++                      count_ev7(out.words, CCU_CLEAN_COLOR)};
++    };
++
++    const Result base = run(false, 0u, 0u);
++    if (fast_ok) {
++        // A fresh IbWriter starts with dirty_domains_ = NM_DIRTY_ALL, so the init barrier on A8XX
++        // cleans CCU color/depth + CACHE_CLEAN (quirk path) and emits one CACHE_INVALIDATE7,
++        // with no CP_CCHE_INVALIDATE. All cases below compare deltas against this baseline.
++        assert(base.cche == 0u);
++        assert(base.inv7 == 1u);
++        assert(base.clean == 1u);
++        assert(base.ccu_clean == 1u);
++    }
++
++    // (a) Texture/heap hazard hint (bit 0, non-UBWC) with dirty CCU Color + image write.
++    {
++        const Result r = run(true, 1u, nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR |
++                                           nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++        if (fast_ok) {
++            assert(r.cche - base.cche == 0u);   // no Fast Path A (WFI + CP_CCHE_INVALIDATE only)
++            assert(r.inv7 - base.inv7 == 1u);   // full barrier CACHE_INVALIDATE7
++            assert(r.clean - base.clean == 1u); // CACHE_CLEAN (quirk path, not CACHE_FLUSH7)
++            assert(r.ccu_clean - base.ccu_clean == 0u); // COMPUTE->COMPUTE excludes CCU clean
++        }
++    }
++    // (b) Heap/aliased hint (bit 0|3) with clean CCU and pure UCHE dirty: A8XX must match A750
++    //     and reject Fast Path A for heap-aliased resources.
++    {
++        const Result r = run(true, 1u | 8u, nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++        if (fast_ok) {
++            assert(r.cche - base.cche == 0u);
++            assert(r.inv7 - base.inv7 == 1u);
++            assert(r.clean - base.clean == 1u);
++            assert(r.ccu_clean - base.ccu_clean == 0u);
++        }
++    }
++    // (c) Standalone non-UBWC texture (bit 0) with clean CCU and pure UCHE dirty: Fast Path A
++    //     remains valid on A8XX (same as A750): WFI + CP_CCHE_INVALIDATE, no full barrier.
++    {
++        const Result r = run(true, 1u, nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++        if (fast_ok) {
++            assert(r.cche - base.cche == 1u);
++            assert(r.inv7 - base.inv7 == 0u);
++            assert(r.clean - base.clean == 0u);
++            assert(r.ccu_clean - base.ccu_clean == 0u);
++        }
++    }
++    // (d) UBWC hazard hint (bit 1) must never take Fast Path A on A8XX.
++    {
++        const Result r = run(true, 1u | 2u, nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++        if (fast_ok) {
++            assert(r.cche - base.cche == 0u);
++            assert(r.inv7 - base.inv7 == 1u);
++            assert(r.clean - base.clean == 1u);
++            assert(r.ccu_clean - base.ccu_clean == 0u);
++        }
++    }
++    std::printf("PASS: M6.5 A8XX ubwc_coherency_quirk barrier fast-path gates (tex/heap/UBWC isolation)\n");
++}
++
+ int main(int argc, char **argv) {
+     test_standalone_scanout();
+     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
+@@ -18876,6 +19128,8 @@ int main(int argc, char **argv) {
+         assert((static_cast<uint64_t>(lo3) | (static_cast<uint64_t>(hi3) << 32u)) == exp3.value);
+         std::printf("PASS: NM-1 A740 FLUSH_PER_OVERLAP + NM-2 null texture descriptor + NM-3 SP_GFX_BINDLESS_BASE segment-split restore\n");
+     }
+-    std::printf("PASS: pm4_a740_test (Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
++    test_m65_a8xx_ycbcr_2plane_descriptors();
++    test_m65_a8xx_barrier_quirk_gates();
++    std::printf("PASS: pm4_a740_test (M65-A8XX-YCbCr-BarrierQuirk/Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }

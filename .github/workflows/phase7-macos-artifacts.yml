@@ -106,6 +106,15 @@ jobs:
           fi
           git -C "$NM" apply --check "$PATCH20"
           git -C "$NM" apply "$PATCH20"
+          PATCH21="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0021-a840-m6.5-ycbcr-drag-webkit.patch"
+          if grep -q "GIT binary patch" "$PATCH21" || grep -q "^Binary files " "$PATCH21"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH21"; then
+            echo "ERROR: 0021-a840-m6.5-ycbcr-drag-webkit.patch must be pure LF"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH21"
+          git -C "$NM" apply "$PATCH21"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
