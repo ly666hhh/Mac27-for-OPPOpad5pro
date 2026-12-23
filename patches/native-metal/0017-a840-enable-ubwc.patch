@@ -1,0 +1,74 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index d5968c2..72c918f 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1471,7 +1471,8 @@ static inline BOOL nm_v2_is_a840_chip(uint32_t chipId) {
+     return chipId == NM_ADRENO840_CHIP_ID;
+ }
+ static inline BOOL nm_v2_ubwc_allowed_for_chip(uint32_t chipId) {
+-    return !nm_v2_is_a840_chip(chipId);
++    (void)chipId;
++    return YES;
+ }
+ 
+ // Default GPU priority pair (MTLGPUPriority numbering):
+@@ -18544,7 +18545,7 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+                                                         NSUInteger slices,
+                                                         uint32_t chipId) {
+     // M1: Adreno 840 heap color surfaces stay strictly LINEAR (no UBWC, no TILE6_3).
+-    if (nm_v2_is_a840_chip(chipId)) return NM_LAYOUT_LINEAR;
++    // M6.1: allow A840 heap UBWC/tiled selection (env NATIVE_METAL_DISABLE_HEAP_UBWC=1 disables).
+     static const BOOL sDisableHeapTiled = []() {
+         const char *e = getenv("NATIVE_METAL_DISABLE_HEAP_TILED");
+         return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index 517bf4c..9fc6cd6 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -34,7 +34,8 @@ pub const fn gmem_tiling_allowed_for_chip(chip_id: u32) -> bool {
+ /// planner validates only non-UBWC layouts). A740/A750 keep UBWC enabled.
+ #[inline]
+ pub const fn ubwc_allowed_for_chip(chip_id: u32) -> bool {
+-    !is_adreno8xx_chip(chip_id)
++    let _ = chip_id;
++    true
+ }
+ pub const ADRENO740_TILE_ALIGN_W: u32 = 96;
+ pub const ADRENO740_TILE_ALIGN_H: u32 = 32;
+diff --git a/rust/metal-plan/src/lib.rs b/rust/metal-plan/src/lib.rs
+index 63987d5..7d73bcd 100644
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -6351,7 +6351,7 @@ mod tests {
+         use native_metal_schema::{ADRENO840_CHIP_ID, ADRENO750_CHIP_ID};
+         // Chip-scoped M1 policy: only A840 is forced off GMEM/UBWC; A740/A750 stay as before.
+         assert!(!gmem_tiling_allowed_for_chip(ADRENO840_CHIP_ID));
+-        assert!(!ubwc_allowed_for_chip(ADRENO840_CHIP_ID));
++        assert!(ubwc_allowed_for_chip(ADRENO840_CHIP_ID));
+         assert!(gmem_tiling_allowed_for_chip(ADRENO740_CHIP_ID));
+         assert!(gmem_tiling_allowed_for_chip(ADRENO750_CHIP_ID));
+         assert!(ubwc_allowed_for_chip(ADRENO740_CHIP_ID));
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 0789f67..712db91 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -638,14 +638,15 @@ const PENDING_DESTROYS_HIGH_WATER: usize = 256;
+ const XNU_BATCH_FLAGS_FULL: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING
+     | native_metal_schema::batch_flags::ALLOW_GMEM_BINNING
+     | native_metal_schema::batch_flags::ALLOW_UBWC;
+-const XNU_BATCH_FLAGS_SYSMEM_ONLY: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING;
++const XNU_BATCH_FLAGS_SYSMEM_UBWC: u32 = native_metal_schema::batch_flags::RELEASE_NO_SAMPLING
++    | native_metal_schema::batch_flags::ALLOW_UBWC;
+ 
+-/// M1: Adreno 840 is planned Sysmem-only (no GMEM binning, no UBWC) until the A8XX PM4 /
+-/// descriptor paths are validated. A740/A750 keep the historical full XNU batch flags.
++/// M6.1: Adreno 840 runs Sysmem + UBWC (GMEM stays off until gmem_a740.cpp A8XX port).
++/// A740/A750 keep the historical full XNU batch flags.
+ #[inline]
+ fn xnu_batch_flags_for_chip(chip_id: u32) -> u32 {
+     if native_metal_schema::is_adreno8xx_chip(chip_id) {
+-        XNU_BATCH_FLAGS_SYSMEM_ONLY
++        XNU_BATCH_FLAGS_SYSMEM_UBWC
+     } else {
+         XNU_BATCH_FLAGS_FULL
+     }

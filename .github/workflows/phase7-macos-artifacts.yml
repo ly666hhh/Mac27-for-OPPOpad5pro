@@ -79,6 +79,12 @@ jobs:
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
           git -C "$NM" apply --check "$PATCH"
           git -C "$NM" apply "$PATCH"
+          PATCH17="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0017-a840-enable-ubwc.patch"
+          if grep -q "GIT binary patch" "$PATCH17" || grep -q "^Binary files " "$PATCH17"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH17"
+          git -C "$NM" apply "$PATCH17"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
