@@ -1,0 +1,443 @@
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index fe33078..d456a68 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -1528,7 +1528,13 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+              params->pixel_format == NM_FMT_DEPTH32_FLOAT ||
+              params->pixel_format == NM_FMT_STENCIL8 ||
+              params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8);
+-        if (is_tiled63 ||
++        // OPD2511 M9: Mesa fd6_view.cc:387 sets TILE_ALL strictly from layout->tile_all
++        // (depth/stencil or tiled layouts that disable linear mip fallback). Single-mip color
++        // TILE6_3 textures - the 1bpp R8/A8 glyph atlases, 9-slice corner masks and icon masks
++        // routed to TILE6_3 by nm_v2_heap_color_layout_for_desc - keep TILE_ALL=0 so TPL1 uses
++        // the reference macrotile fetch. Multi-mip TILE6_3 layouts built by
++        // nm_v2_compute_tiled63_mip_layout tile every level and keep TILE_ALL=1.
++        if ((is_tiled63 && (is_ds_fmt_a8xx || mips > 1u)) ||
+             (is_ubwc && (is_ds_fmt_a8xx || mips > 1u || explicit_ubwc ||
+                          params->tex_type == NM_A740_TEX_3D))) {
+             out_dwords[4] |= A8XX_TEX_MEMOBJ_4_TILE_ALL;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index daf7935..9aa5e14 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1806,6 +1806,17 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+     const bool has_dirty_uche =
+         (dirty_domains_ & (NM_DIRTY_UCHE_WRITE | NM_DIRTY_IMAGE_WRITE)) != 0u;
+     const bool uche_inv_needed = invalidate_reads && (!fast_ccu || dst_has_non_ccu);
++    // OPD2511 M9: Mesa tu_barrier() (tu_cmd_buffer.cc:10990-11024) sets TU_CMD_FLAG_CACHE_CLEAN
++    // unconditionally for ubwc_coherency_quirk chips whenever the barrier's source stage can
++    // include a shader stage: CACHE_FLUSH (clean+invalidate) is broken on those parts and
++    // CACHE_CLEAN + CACHE_INVALIDATE7 must be emitted even when dirty-domain tracking only
++    // recorded raster CCU / blit writes (the fast-clear / UBWC flag-cache case that produced
++    // stale fast-clear colors in sampled and framebuffer-fetched attachments). Keep the
++    // existing dirty-tracked path for non-quirk chips and add the quirk term without the
++    // `has_dirty_uche` precondition.
++    const bool quirk_clean_before_inv =
++        is_a8xx() && !barrier_uche_flushed_ &&
++        (uche_inv_needed || want_ccu_clean);
+     const bool want_uche_clean =
+         !barrier_uche_flushed_ &&
+         ((flush_writes &&
+@@ -1814,7 +1825,8 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+                 ? ((src_has_shader || (has_ubwc_coherency_quirk() && want_ccu_clean)) &&
+                    (has_dirty_uche || (exact_dirty_domains_disabled() && ((resource_hints & 1u) != 0u))))
+                 : (has_dirty_uche || (exact_dirty_domains_disabled() && ((resource_hints & 1u) != 0u)))))) ||
+-         (has_ubwc_coherency_quirk() && uche_inv_needed && has_dirty_uche));
++         (has_ubwc_coherency_quirk() && uche_inv_needed && has_dirty_uche) ||
++         quirk_clean_before_inv);
+     if (log_fast_sync_enabled()) {
+         record_fs_hist(src_stages, dst_stages, resource_hints, dirty_domains_, want_ccu_clean, want_uche_clean, false);
+     }
+@@ -2089,7 +2101,10 @@ NmEmitStatus IbWriter::emit_a740_fb_fetch_barrier() {
+     if (fast_sync_enabled()) {
+         const bool clean_color = (dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u;
+         const bool clean_blit = (dirty_domains_ & NM_DIRTY_BLIT_CACHE) != 0u;
+-        const bool clean_uche = has_dirty_uche();
++        // OPD2511 M9: Mesa tu_barrier() quirk workaround: on A750/A8XX (ubwc_coherency_quirk)
++        // a framebuffer-fetch / sampled read of a fast-cleared attachment needs CACHE_CLEAN
++        // followed by CACHE_INVALIDATE7 even when only raster CCU lines were marked dirty.
++        const bool clean_uche = has_dirty_uche() || is_a8xx();
+         const bool need_cp_mem = (dirty_domains_ & NM_DIRTY_CP_MEM_WRITE) != 0u;
+         const bool need_clean = clean_color || clean_blit || clean_uche;
+         const bool need_uche_inv = need_clean || need_cp_mem || !barrier_uche_invalidated_;
+@@ -2206,7 +2221,9 @@ NmEmitStatus IbWriter::emit_a740_safe_uche_invalidate() {
+         const uint32_t w0 = static_cast<uint32_t>(ev0.value);
+         return emit_pkt7(CP_EVENT_WRITE7, &w0, 1);
+     };
+-    if (has_ubwc_coherency_quirk() && has_dirty_uche()) {
++    // OPD2511 M9: On ubwc_coherency_quirk chips Mesa always emits CACHE_CLEAN before
++    // CACHE_INVALIDATE7 (CACHE_FLUSH does not flush the fast-clear/UBWC metadata state).
++    if (is_a8xx()) {
+         NmEmitStatus st = emit_ev(CACHE_CLEAN);
+         if (st != NM_EMIT_OK) return st;
+         st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 5b26150..80d4552 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -175,6 +175,51 @@ void pack_a2d_clear_color(uint16_t fmt, const uint32_t clear_bits[4], enum a6xx_
+         out_dw[3] = f32_to_unorm8(std::bit_cast<float>(clear_bits[3]));
+         return;
+     }
++    // OPD2511 M9: Mesa r2d_clear_value() (tu_clear_blit.cc:427-497) leaves the DW lanes of
++    // channels that are not present in the format at zero (util_format swizzle > W is
++    // skipped). Single/dual-channel R8/RG8 glyph and mask clear colors therefore carry
++    // 0 in the unused lanes instead of replicating the Metal g/b/a clear floats.
++    unsigned first_unused = 4u;
++    switch (fmt) {
++        case NM_FMT_R8_UNORM:
++        case NM_FMT_R8_UNORM_SRGB:
++        case NM_FMT_R8_SNORM:
++        case NM_FMT_R8_UINT:
++        case NM_FMT_R8_SINT:
++        case NM_FMT_R16_UNORM:
++        case NM_FMT_R16_SNORM:
++        case NM_FMT_R16_UINT:
++        case NM_FMT_R16_SINT:
++        case NM_FMT_R16_FLOAT:
++        case NM_FMT_R32_UINT:
++        case NM_FMT_R32_SINT:
++        case NM_FMT_R32_FLOAT:
++        case NM_FMT_DEPTH16_UNORM:
++        case NM_FMT_DEPTH32_FLOAT:
++        case NM_FMT_STENCIL8:
++            first_unused = 1u;
++            break;
++        case NM_FMT_RG8_UNORM:
++        case NM_FMT_RG8_UNORM_SRGB:
++        case NM_FMT_RG8_SNORM:
++        case NM_FMT_RG8_UINT:
++        case NM_FMT_RG8_SINT:
++        case NM_FMT_RG16_UNORM:
++        case NM_FMT_RG16_SNORM:
++        case NM_FMT_RG16_UINT:
++        case NM_FMT_RG16_SINT:
++        case NM_FMT_RG16_FLOAT:
++        case NM_FMT_RG32_UINT:
++        case NM_FMT_RG32_SINT:
++        case NM_FMT_RG32_FLOAT:
++            first_unused = 2u;
++            break;
++        case NM_FMT_B5G6R5_UNORM:
++            first_unused = 3u;
++            break;
++        default:
++            break;
++    }
+     if (fmt == NM_FMT_RGB9E5_FLOAT) {
+         out_dw[0] = nm::pm4::pack_rgb9e5(std::bit_cast<float>(clear_bits[0]), std::bit_cast<float>(clear_bits[1]),
+                                          std::bit_cast<float>(clear_bits[2]));
+@@ -208,6 +253,7 @@ void pack_a2d_clear_color(uint16_t fmt, const uint32_t clear_bits[4], enum a6xx_
+             out_dw[i] = clear_bits[i];
+         }
+     }
++    for (unsigned i = first_unused; i < 4u; ++i) out_dw[i] = 0u;
+ }
+ 
+ enum a6xx_format map_color_format(uint16_t fmt, enum a3xx_color_swap &swap_out,
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 95a3aa4..47d841d 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -17026,6 +17026,250 @@ static void test_m7_a840_gmem_fb_fetch_descriptors() {
+     std::printf("PASS: M7 A840 GMEM FB-fetch 2-MRT descriptors (raw offsets 0/0xA86000, TILE6_2, WZYX, LINE_OFFSET 5760/2880)\n");
+ }
+ 
++// ---------- OPD2511 M9: A840 1bpp glyph/mask fixes (A8XX descriptor TILE_ALL, A2D clear lanes,
++// ubwc_coherency_quirk CACHE_CLEAN + CACHE_INVALIDATE7) ----------
++// Root causes addressed:
++//  1. descriptors_a740.cpp A8XX branch set A8XX_TEX_MEMOBJ_4_TILE_ALL on every TILE6_3 surface.
++//     Mesa fd6_view.cc:387 sets TILE_ALL strictly from layout->tile_all (depth/stencil or tiled
++//     layouts with linear mip fallback disabled). Single-mip color TILE6_3 surfaces (the 1bpp R8/A8
++//     glyph atlases, 9-slice corner masks and icon masks routed to TILE6_3 by
++//     nm_v2_heap_color_layout_for_desc) must keep TILE_ALL=0.
++//  2. sysmem_3d.cpp pack_a2d_clear_color() wrote the Metal clear colour's unused g/b/a lanes into
++//     DW1..DW3 for 1/2/3-channel formats, while Mesa r2d_clear_value() leaves lanes whose
++//     util_format swizzle is > W at zero.
++//  3. ib_writer.cpp ubwc_coherency_quirk barriers only emitted CACHE_CLEAN when dirty-domain
++//     tracking had recorded a UCHE/image write. Mesa tu_barrier() (tu_cmd_buffer.cc:10990-11024)
++//     always emits CACHE_CLEAN before CACHE_INVALIDATE7 on a750/a8xx because CACHE_FLUSH does not
++//     flush the fast-clear/UBWC metadata state; raster CCU/blit writes never set UCHE_WRITE, so
++//     sampled / framebuffer-fetched fast-cleared attachments could read stale fast-clear colour.
++static void test_m9_a8xx_1bpp_glyph_mask_fixes() {
++    // ---- 1. A8XX single-mip color TILE6_3 keeps TILE_ALL=0; ds/multi-mip keep TILE_ALL=1 ----
++    auto pack_a8 = [](uint16_t fmt, uint16_t layout, uint32_t w, uint32_t h, uint32_t stride,
++                      uint32_t mips, uint16_t tex_type, uint32_t *out) -> NmEmitStatus {
++        NmA740TextureDescParams p{};
++        p.gpu_va = 0x0000000108000000ULL;
++        p.width = w;
++        p.height = h;
++        p.depth_or_layers = 1u;
++        p.stride_bytes = stride;
++        p.mip_levels = mips;
++        p.sample_count = 1u;
++        p.pixel_format = fmt;
++        p.layout = layout;
++        p.tex_type = tex_type;
++        return nm_a740_pack_texture_descriptor_ex_for_chip(NM_ADRENO840_CHIP_ID, &p, nullptr, 0.0f, out);
++    };
++    {
++        uint32_t d_r8[16]{}, d_a8[16]{};
++        assert(pack_a8(NM_FMT_R8_UNORM, NM_LAYOUT_TILED_6_3, 20u, 20u, 128u, 1u, NM_A740_TEX_2D, d_r8) == NM_EMIT_OK);
++        assert((d_r8[4] & A8XX_TEX_MEMOBJ_4_TILE_MODE__MASK) == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_3));
++        assert((d_r8[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) == 0u);
++        assert(pack_a8(NM_FMT_A8_UNORM, NM_LAYOUT_TILED_6_3, 32u, 32u, 128u, 1u, NM_A740_TEX_2D, d_a8) == NM_EMIT_OK);
++        assert((d_a8[4] & A8XX_TEX_MEMOBJ_4_TILE_MODE__MASK) == A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_3));
++        assert((d_a8[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) == 0u);
++
++        uint32_t d_mip[16]{};
++        assert(pack_a8(NM_FMT_R8_UNORM, NM_LAYOUT_TILED_6_3, 32u, 32u, 128u, 2u, NM_A740_TEX_2D, d_mip) == NM_EMIT_OK);
++        assert((d_mip[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) != 0u);
++
++        uint32_t d_ds[16]{};
++        assert(pack_a8(NM_FMT_DEPTH32_FLOAT, NM_LAYOUT_TILED_6_3, 32u, 32u, 256u, 1u, NM_A740_TEX_2D, d_ds) == NM_EMIT_OK);
++        assert((d_ds[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) != 0u);
++    }
++
++    // ---- 2. A2D SYSMEM clear colour: unused lanes stay zero for R8/RG8; A8 keeps alpha in DW3 ----
++    auto run_clear = [](uint16_t fmt, uint32_t bpp, const float clear[4]) {
++        const uint64_t as_gen = 0x900u + fmt;
++        const uint32_t stride = 64u * bpp;
++        std::vector<NmResourceDescriptor> ress = {
++            make_res(1, NM_RES_TEXTURE_2D, NM_ADRENO740_VA_START + 0x100000ULL,
++                     static_cast<uint64_t>(stride) * 64ULL, as_gen, fmt, 64, 64, stride, NM_LAYOUT_LINEAR),
++        };
++        NmRenderPassBeginPayload rp{};
++        rp.render_width = 64;
++        rp.render_height = 64;
++        rp.render_mode = NM_RENDER_MODE_SYSMEM;
++        rp.color_count = 1;
++        rp.sample_count = 1;
++        rp.colors[0].va = ress[0].gpu_addr.va;
++        rp.colors[0].size_bytes = ress[0].gpu_addr.size_bytes;
++        rp.colors[0].width = 64;
++        rp.colors[0].height = 64;
++        rp.colors[0].stride_bytes = stride;
++        rp.colors[0].pixel_format = fmt;
++        rp.colors[0].layout = NM_LAYOUT_LINEAR;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++        for (int k = 0; k < 4; ++k) rp.colors[0].clear_value[k] = std::bit_cast<uint32_t>(clear[k]);
++        std::vector<uint8_t> pl(sizeof(rp));
++        std::memcpy(pl.data(), &rp, sizeof(rp));
++        NmCommandRecord bp{};
++        bp.opcode = NM_CMD_BEGIN_PASS;
++        bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        bp.pass_id = 1;
++        bp.resource_count = 1;
++        bp.payload_bytes = sizeof(rp);
++        bp.inline_args[0] = 1;
++        bp.inline_args[1] = 1;
++        NmCommandRecord ep{};
++        ep.opcode = NM_CMD_END_PASS;
++        ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++        ep.pass_id = 1;
++        ep.inline_args[0] = 1;
++        auto bytes = build_batch(as_gen, {bp, ep}, ress, {}, {}, pl);
++        nm::pm4::SegmentedBatch batch{};
++        assert(nm::pm4::emit_command_batch(bytes.data(), bytes.size(), as_gen, nm::pm4::IbLimits{}, batch) ==
++               NM_EMIT_OK);
++        return batch.words;
++    };
++    auto reg = [](const std::vector<uint32_t> &words, uint32_t r) {
++        uint32_t v = 0u;
++        bool found = false;
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t hdr = words[i];
++            const uint32_t type = hdr >> 28u;
++            if (type == 4u) {
++                const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++                const uint32_t cnt = hdr & 0x7Fu;
++                for (uint32_t k = 0; k < cnt; ++k) {
++                    if (base + k == r) { v = words[i + 1u + k]; found = true; }
++                }
++                i += 1u + cnt;
++            } else if (type == 7u) {
++                const uint32_t op = (hdr >> 16u) & 0x7Fu;
++                const uint32_t cnt = hdr & 0x7FFFu;
++                if (op == CP_CONTEXT_REG_BUNCH) {
++                    for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
++                        if (words[i + 1u + k] == r) { v = words[i + 2u + k]; found = true; }
++                    }
++                }
++                i += 1u + cnt;
++            } else {
++                break;
++            }
++        }
++        assert(found);
++        return v;
++    };
++    const float c1[4] = {0.5f, 0.25f, 0.75f, 1.0f};
++    {
++        const auto w = run_clear(NM_FMT_R8_UNORM, 1u, c1);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0) == 128u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 1u) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 2u) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 3u) == 0u);
++    }
++    {
++        const auto w = run_clear(NM_FMT_RG8_UNORM, 2u, c1);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0) == 128u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 1u) == 64u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 2u) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 3u) == 0u);
++    }
++    {
++        const float ca[4] = {0.2f, 0.4f, 0.6f, 1.0f};
++        const auto w = run_clear(NM_FMT_A8_UNORM, 1u, ca);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 1u) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 2u) == 0u);
++        assert(reg(w, REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 + 3u) == 255u);
++    }
++
++    // ---- 3. A840 quirk barriers emit CACHE_CLEAN before CACHE_INVALIDATE7 with only CCU dirty ----
++    auto count_ev7 = [](const std::vector<uint32_t> &words, enum vgt_event_type target_ev) -> uint32_t {
++        uint32_t n = 0u;
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t h = words[i];
++            const uint32_t ty = (h >> 28u) & 0xFu;
++            if (ty == 7u) {
++                const uint8_t op = static_cast<uint8_t>((h >> 16u) & 0x7Fu);
++                const uint32_t cnt = h & 0x7FFFu;
++                if (op == static_cast<uint8_t>(CP_EVENT_WRITE7) && cnt >= 1u && i + 1u < words.size()) {
++                    if ((words[i + 1u] & 0x3Fu) == static_cast<uint32_t>(target_ev)) ++n;
++                }
++                i += 1u + cnt;
++            } else if (ty == 4u) {
++                i += 1u + (h & 0x7Fu);
++            } else {
++                ++i;
++            }
++        }
++        return n;
++    };
++    auto first_ev7 = [](const std::vector<uint32_t> &words, enum vgt_event_type target_ev) -> size_t {
++        for (size_t i = 0; i < words.size();) {
++            const uint32_t h = words[i];
++            const uint32_t ty = (h >> 28u) & 0xFu;
++            if (ty == 7u) {
++                const uint8_t op = static_cast<uint8_t>((h >> 16u) & 0x7Fu);
++                const uint32_t cnt = h & 0x7FFFu;
++                if (op == static_cast<uint8_t>(CP_EVENT_WRITE7) && cnt >= 1u && i + 1u < words.size()) {
++                    if ((words[i + 1u] & 0x3Fu) == static_cast<uint32_t>(target_ev)) return i;
++                }
++                i += 1u + cnt;
++            } else if (ty == 4u) {
++                i += 1u + (h & 0x7Fu);
++            } else {
++                ++i;
++            }
++        }
++        return words.size();
++    };
++    static const bool sFastSyncOff = []() {
++        const char *e = std::getenv("NATIVE_METAL_DISABLE_FAST_SYNC");
++        return e && e[0] != '\0' && e[0] != '0';
++    }();
++    if (!sFastSyncOff) {
++        {
++            nm::pm4::IbLimits lim{};
++            lim.emit_ib1_preamble = false;
++            lim.chip_id = NM_ADRENO840_CHIP_ID;
++            nm::pm4::IbWriter w(lim);
++            assert(w.is_a8xx() && w.has_ubwc_coherency_quirk());
++            assert(w.ensure_budget(256, 0, 0, 0) == NM_EMIT_OK);
++            w.clear_dirty_domains();
++            w.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR);
++            assert(w.emit_a740_fb_fetch_barrier() == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch sb{};
++            assert(w.finish(sb) == NM_EMIT_OK);
++            assert(count_ev7(sb.words, CCU_CLEAN_COLOR) >= 1u);
++            assert(count_ev7(sb.words, CACHE_CLEAN) >= 1u);
++            assert(count_ev7(sb.words, CACHE_INVALIDATE7) >= 1u);
++            assert(first_ev7(sb.words, CACHE_CLEAN) < first_ev7(sb.words, CACHE_INVALIDATE7));
++        }
++        {
++            nm::pm4::IbLimits lim{};
++            lim.emit_ib1_preamble = false;
++            lim.chip_id = NM_ADRENO840_CHIP_ID;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(256, 0, 0, 0) == NM_EMIT_OK);
++            w.clear_dirty_domains();
++            w.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR);
++            assert(w.emit_a740_barrier(true, true, true) == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch sb{};
++            assert(w.finish(sb) == NM_EMIT_OK);
++            assert(count_ev7(sb.words, CACHE_CLEAN) >= 1u);
++            assert(count_ev7(sb.words, CACHE_INVALIDATE7) >= 1u);
++            assert(first_ev7(sb.words, CACHE_CLEAN) < first_ev7(sb.words, CACHE_INVALIDATE7));
++        }
++        {
++            nm::pm4::IbLimits lim{};
++            lim.emit_ib1_preamble = false;
++            lim.chip_id = NM_ADRENO840_CHIP_ID;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(128, 0, 0, 0) == NM_EMIT_OK);
++            w.clear_dirty_domains();
++            assert(w.emit_a740_safe_uche_invalidate() == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch sb{};
++            assert(w.finish(sb) == NM_EMIT_OK);
++            assert(count_ev7(sb.words, CACHE_CLEAN) >= 1u);
++            assert(count_ev7(sb.words, CACHE_INVALIDATE7) >= 1u);
++            assert(first_ev7(sb.words, CACHE_CLEAN) < first_ev7(sb.words, CACHE_INVALIDATE7));
++        }
++    }
++    std::printf("PASS: M9 A840 1bpp glyph/mask fixes (A8XX TILE6_3 TILE_ALL=0, A2D clear lane zeroing, quirk CACHE_CLEAN+INVALIDATE7)\n");
++}
++
+ int main(int argc, char **argv) {
+     test_standalone_scanout();
+     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
+@@ -19882,6 +20126,7 @@ int main(int argc, char **argv) {
+     test_m7_a840_gmem_pass_registers();
+     test_m7_a840_gmem_a2d_raw_src_va();
+     test_m7_a840_gmem_fb_fetch_descriptors();
++    test_m9_a8xx_1bpp_glyph_mask_fixes();
+     std::printf("PASS: pm4_a740_test (M7-A840-GMEM18MiB/M65-A8XX-YCbCr-BarrierQuirk/Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index fc65e35..2f80694 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -14427,6 +14427,16 @@ static BOOL nm_v2_copy_2d_rows_safe(uint8_t *dstBase,
+                 }
+             }
+         }
++    } else if (!_isHostImport && res.token_id != 0 && res.cpu_ptr != nullptr) {
++        // OPD2511 M9: CPU-mapped owned buffers (staging/readback/UBO storage) can be GPU-written
++        // before the caller reads or partially updates them through `contents`. Invalidate stale
++        // CPU cache lines when the resource is currently GPU-dirty.
++        NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
++        if (dev && nm_v2_resource_is_gpu_dirty(dev, res.token_id, res.token_generation,
++                                               res.token_kind, res.token_flags)) {
++            (void)nm_v2_resource_prepare_cpu_read(dev, res.token_id, res.token_generation,
++                                                  res.token_kind, res.token_flags);
++        }
+     }
+     return res.cpu_ptr;
+ }
+@@ -16961,6 +16971,20 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
+             return;
+         }
+     }
++    if (repRanges.empty() || !invSt) {
++        // OPD2511 M9: Owned/slab linear textures (1bpp glyph atlases, 9-slice masks) bypass the
++        // direct-IOSurface cache scope above. If a previous GPU write left stale CPU cache lines
++        // on the same backing, invalidate them before this partial CPU replaceRegion writes
++        // whole cache lines back (dc cvac at submit), otherwise unwritten bytes in each line
++        // resurrect old glyph/mask pixels.
++        NmV2Device *prepDev = nm_v2_dev_ptr(_device, _backendBox);
++        if (prepDev && _res.token_id != 0 &&
++            nm_v2_resource_is_gpu_dirty(prepDev, _res.token_id, _res.token_generation,
++                                        _res.token_kind, _res.token_flags)) {
++            (void)nm_v2_resource_prepare_cpu_read(prepDev, _res.token_id, _res.token_generation,
++                                                  _res.token_kind, _res.token_flags);
++        }
++    }
+     IOSurfaceRef backingSurf = [self _effectiveIoSurface];
+     if (backingSurf && IOSurfaceLock(backingSurf, 0, nullptr) != kIOReturnSuccess) {
+         if (!repRanges.empty() && invSt) {

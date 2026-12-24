@@ -124,6 +124,15 @@ jobs:
           fi
           git -C "$NM" apply --check "$PATCH22"
           git -C "$NM" apply "$PATCH22"
+          PATCH23="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0023-a840-m9-1bpp-glyph-mask-fixes.patch"
+          if grep -q "GIT binary patch" "$PATCH23" || grep -q "^Binary files " "$PATCH23"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH23"; then
+            echo "ERROR: 0023-a840-m9-1bpp-glyph-mask-fixes.patch must be pure LF"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH23"
+          git -C "$NM" apply "$PATCH23"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
