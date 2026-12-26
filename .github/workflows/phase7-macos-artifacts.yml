@@ -160,6 +160,15 @@ jobs:
           fi
           git -C "$NM" apply --check "$PATCH26"
           git -C "$NM" apply "$PATCH26"
+          PATCH27="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0027-a840-m9.4-fs-state-multi-draw-sync.patch"
+          if grep -q "GIT binary patch" "$PATCH27" || grep -q "^Binary files " "$PATCH27"; then
+            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
+          fi
+          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH27"; then
+            echo "ERROR: 0027-a840-m9.4-fs-state-multi-draw-sync.patch must be pure LF"; exit 1
+          fi
+          git -C "$NM" apply --check "$PATCH27"
+          git -C "$NM" apply "$PATCH27"
           git -C "$NM" diff --stat
 
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)

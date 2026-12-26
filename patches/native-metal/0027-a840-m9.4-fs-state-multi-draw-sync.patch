@@ -1,0 +1,863 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+new file mode 100755
+index 0000000..27f5ed3
+--- /dev/null
++++ b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// OPD2511 M9.4: lightweight A8XX same-PSO multi-draw FS state synchronization
++// diagnostic switches. Environment values are read dynamically so tests / the
++// non-SIP runtime can toggle them without restart; the ObjC plugin constructor
++// maps /tmp/nm_a8xx_* files to the same environment variables for SIP WindowServer.
++#pragma once
++
++#include <cstdlib>
++#include <cstring>
++
++namespace nm::pm4 {
++
++inline bool a8xx_diag_env_enabled(const char *name, bool default_on) {
++    const char *e = std::getenv(name);
++    if (!e || e[0] == '\0') return default_on;
++    if (e[0] == '0' && e[1] == '\0') return false;
++    if (std::strcmp(e, "false") == 0 || std::strcmp(e, "off") == 0) return false;
++    return true;
++}
++
++// Main fix switch: default ON; NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=0 restores old behavior.
++inline bool a8xx_fs_state_pre_upd_enabled() {
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", true);
++}
++
++// Diagnostic switches: default OFF, =1 enables.
++inline bool a8xx_draw_wfi_enabled() {
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_DRAW_WFI", false);
++}
++inline bool a8xx_bindless_wfi_enabled() {
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_BINDLESS_WFI", false);
++}
++inline bool a8xx_force_rebind_pso_enabled() {
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FORCE_REBIND_PSO", false);
++}
++
++} // namespace nm::pm4
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 4eb8074..ccde7a1 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "pm4_a740/descriptors_a740.h"
++#include "pm4_a740/a8xx_diag_switches.hpp"
+ #include "pm4_a740/fail_site.hpp"
+ #include "pm4_a740/ib_writer.hpp"
+ #include "pm4_a740/pm4_a740_cabi.h"
+@@ -1515,6 +1516,14 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+         std::vector<uint32_t> *fb_load_offsets = nullptr;
+         bool indirect_wfm_done = false;
+         bool binning_only = false;
++        // OPD2511 M9.4: A8XX same-PSO multi-draw FS state synchronization.
++        // a8xx_fs_pre_upd_after_draw: a draw has completed since the last actual
++        // pipeline bind; the first FS-state update for the next draw must emit
++        // SP_UPDATE_CNTL(A8XX, .fs_state=1) BEFORE its CP_LOAD_STATE6_FRAG loads.
++        bool a8xx_fs_pre_upd_after_draw = false;
++        // Diagnostic switches state.
++        bool a8xx_had_draw_since_bind = false;
++        bool a8xx_state_dirty_since_draw = false;
+         NmSysmemLrzState lrz{};
+         bool depth_written_in_pass = false;
+         bool pipe_has_a2c_or_sample_shading = false;
+@@ -2137,6 +2146,39 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+         const uint32_t n_new_bo = record_only ? 0u : count_new_bos_for(dst_writer, idx);
+         NmEmitStatus rs = NM_EMIT_OK;
+ 
++        // OPD2511 M9.4: A8XX requires refreshing FS shader state (SP_UPDATE_CNTL.fs_state)
++        // before the first CP_LOAD_STATE6_FRAG of a new draw when the same PSO stays bound.
++        // Emitting it AFTER a load would clear that pending load (a6xx.xml SP_UPDATE_CNTL).
++        auto a8xx_fs_pre_update = [&](IbWriter &w) -> NmEmitStatus {
++            if (!nm_chip_a8xx || !pstate.pipe_bound || !pstate.a8xx_fs_pre_upd_after_draw ||
++                !nm::pm4::a8xx_fs_state_pre_upd_enabled()) {
++                return NM_EMIT_OK;
++            }
++            const NmEmitStatus ps = w.emit_reg32(SP_UPDATE_CNTL(A8XX, .fs_state = true));
++            if (ps == NM_EMIT_OK) pstate.a8xx_fs_pre_upd_after_draw = false;
++            return ps;
++        };
++        auto a8xx_fs_pre_upd_budget = [&]() -> uint32_t {
++            return (nm_chip_a8xx && pstate.pipe_bound && pstate.a8xx_fs_pre_upd_after_draw &&
++                    nm::pm4::a8xx_fs_state_pre_upd_enabled()) ? 2u : 0u;
++        };
++        auto a8xx_draw_wfi_if_needed = [&](IbWriter &w) -> NmEmitStatus {
++            if (!nm_chip_a8xx || !nm::pm4::a8xx_draw_wfi_enabled() ||
++                !pstate.pipe_bound || !pstate.a8xx_had_draw_since_bind ||
++                !pstate.a8xx_state_dirty_since_draw) {
++                return NM_EMIT_OK;
++            }
++            return w.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++        };
++        auto a8xx_draw_wfi_budget = [&]() -> uint32_t {
++            return (nm_chip_a8xx && nm::pm4::a8xx_draw_wfi_enabled() &&
++                    pstate.pipe_bound && pstate.a8xx_had_draw_since_bind &&
++                    pstate.a8xx_state_dirty_since_draw) ? 2u : 0u;
++        };
++        auto a8xx_bindless_wfi_budget = [&]() -> uint32_t {
++            return (nm_chip_a8xx && nm::pm4::a8xx_bindless_wfi_enabled()) ? 2u : 0u;
++        };
++
+         auto sync_oq_z_mode = [&](IbWriter &w, bool oq_on, bool was_on) -> NmEmitStatus {
+             if (oq_on == was_on || !pstate.pipe_bound || !pstate.pipe_has_a2c_or_sample_shading ||
+                 pstate.pipe_base_late_z) {
+@@ -2303,6 +2345,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     ? (bin_ext_ptr ? bin_ext_ptr->binning_sds_dwords : inline_bin_sds_dwords)
+                     : sds_dwords;
+                 if (pstate.last_pipe_valid &&
++                    !(nm_chip_a8xx && nm::pm4::a8xx_force_rebind_pso_enabled()) &&
+                     c.payload_bytes == pstate.last_pipe_len &&
+                     pstate.last_sds_va == eff_sds_va &&
+                     pstate.last_sds_dwords == eff_sds_dwords &&
+@@ -2582,6 +2625,9 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 pstate.last_pf_valid = false;
+                 pstate.last_vi_valid = false;
+                 pstate.last_vs_dp_valid = false;
++                pstate.a8xx_fs_pre_upd_after_draw = false;
++                pstate.a8xx_had_draw_since_bind = false;
++                pstate.a8xx_state_dirty_since_draw = false;
+                 if (pstate.lrz.active || (pstate.has_depth_plane && !pstate.ds_is_s8_only)) {
+                     pstate.lrz.pipe_force_late_z =
+                         pstate.pipe_base_late_z || (pstate.oq_slot_idx >= 0 && pipe_has_a2c_or_ss);
+@@ -2761,6 +2807,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     pstate.last_vi_off = c.payload_offset;
+                     pstate.last_vi_len = c.payload_bytes;
+                     pstate.last_vi_sideband_count = pstate.vfd_sideband_count;
++                    pstate.a8xx_state_dirty_since_draw = true;
+                     if (!attrs_same) {
+                         pstate.last_vi_attr_count = vi.attr_count;
+                         pstate.last_vi_instanced_mask = cur_instanced_mask;
+@@ -2953,6 +3000,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 if (stage != 5u && !dst_writer.in_pass()) return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+                 // Adreno 7XX BINNING_PASS forbids CP_LOAD_STATE6_FRAG (FS stage == 4); skip FS constants in VSC binning IB!
+                 if (pstate.binning_only && stage == 4u) return NM_EMIT_OK;
++                const uint32_t fs_pre_upd_extra = (stage == 4u) ? a8xx_fs_pre_upd_budget() : 0u;
+                 if (is_indirect) {
+                     const uint64_t src_va = c.inline_args[2];
+                     const uint32_t num_vec4s = static_cast<uint32_t>(c.inline_args[3]);
+@@ -2960,11 +3008,17 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         const uint32_t seg_flag = (stage == 5u)
+                             ? NM_IB_SEG_CONTAINS_COMPUTE
+                             : NM_IB_SEG_CONTAINS_RENDER_PASS;
+-                        rs = dst_writer.ensure_budget(10u, n_new_bo, n_rel, seg_flag);
++                        rs = dst_writer.ensure_budget(10u + fs_pre_upd_extra + a8xx_bindless_wfi_budget(),
++                                                      n_new_bo, n_rel, seg_flag);
+                         if (rs != NM_EMIT_OK) return rs;
+                         rs = attach_refs_for(idx);
+                         if (rs != NM_EMIT_OK) return rs;
+                     }
++                    if (stage == 4u) {
++                        rs = a8xx_fs_pre_update(dst_writer);
++                        if (rs != NM_EMIT_OK) return rs;
++                    }
++                    if (stage == 0u || stage == 4u) pstate.a8xx_state_dirty_since_draw = true;
+                     if (record_only && pstate.per_draw_sds != nullptr && !pstate.binning_only &&
+                         (stage == 0u || stage == 4u) && pstate.gfx_bindless_dirty_mask == 0u) {
+                         auto &ctx = *pstate.per_draw_sds;
+@@ -2997,9 +3051,15 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     const uint32_t seg_flag = (stage == 5u)
+                         ? NM_IB_SEG_CONTAINS_COMPUTE
+                         : NM_IB_SEG_CONTAINS_RENDER_PASS;
+-                    rs = dst_writer.ensure_budget(10u + vec4s * 4u, 0, 0, seg_flag);
++                    rs = dst_writer.ensure_budget(10u + vec4s * 4u + fs_pre_upd_extra + a8xx_bindless_wfi_budget(),
++                                                  0, 0, seg_flag);
++                    if (rs != NM_EMIT_OK) return rs;
++                }
++                if (stage == 4u) {
++                    rs = a8xx_fs_pre_update(dst_writer);
+                     if (rs != NM_EMIT_OK) return rs;
+                 }
++                if (stage == 0u || stage == 4u) pstate.a8xx_state_dirty_since_draw = true;
+                 if (record_only && pstate.per_draw_sds != nullptr && !pstate.binning_only &&
+                     (stage == 0u || stage == 4u) && pstate.gfx_bindless_dirty_mask == 0u && vec4s > 0u && vec4s <= 64u) {
+                     auto &ctx = *pstate.per_draw_sds;
+@@ -3053,7 +3113,9 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 }
+                 if (prof_is_armed()) pstate.dstat.bl_emitted++;
+                 if (!record_only) {
+-                    rs = dst_writer.ensure_budget(8, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
++                    const uint32_t bl_fs_extra = (slot == 1u) ? a8xx_fs_pre_upd_budget() : 0u;
++                    rs = dst_writer.ensure_budget(8u + bl_fs_extra + a8xx_bindless_wfi_budget(),
++                                                  n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                     if (pstate.last_bl_seg != dst_writer.segment_count()) {
+                         for (uint32_t s = 0; s < 8u; ++s) {
+@@ -3065,6 +3127,11 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+                 }
++                if (slot == 1u) {
++                    rs = a8xx_fs_pre_update(dst_writer);
++                    if (rs != NM_EMIT_OK) return rs;
++                }
++                if (slot < 8u) pstate.a8xx_state_dirty_since_draw = true;
+                 if (record_only && pstate.per_draw_sds != nullptr && !pstate.binning_only) {
+                     auto &ctx = *pstate.per_draw_sds;
+                     if (slot == 0u || (slot == 1u && !pstate.cur_pipe_reads_fb)) {
+@@ -3132,15 +3199,21 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     }
+                     return NM_EMIT_OK;
+                 }
++                const uint32_t fs_pre_upd_extra = (stage == 4u) ? a8xx_fs_pre_upd_budget() : 0u;
+                 if (!record_only) {
+                     const uint32_t seg_flag = (stage == 5u)
+                         ? NM_IB_SEG_CONTAINS_COMPUTE
+                         : NM_IB_SEG_CONTAINS_RENDER_PASS;
+-                    rs = dst_writer.ensure_budget(10, n_new_bo, n_rel, seg_flag);
++                    rs = dst_writer.ensure_budget(10u + fs_pre_upd_extra, n_new_bo, n_rel, seg_flag);
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+                 }
++                if (stage == 4u) {
++                    rs = a8xx_fs_pre_update(dst_writer);
++                    if (rs != NM_EMIT_OK) return rs;
++                }
++                if (stage == 0u || stage == 4u) pstate.a8xx_state_dirty_since_draw = true;
+                 if (track_gfx_ubo) {
+                     pstate.last_ubo_valid[st_i][ubo_idx] = true;
+                     pstate.last_ubo_va[st_i][ubo_idx] = ubo_va;
+@@ -3194,6 +3267,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     pstate.last_pf_valid = true;
+                     pstate.last_pf_off = c.payload_offset;
+                     pstate.last_pf_len = c.payload_bytes;
++                    pstate.a8xx_state_dirty_since_draw = true;
+                 }
+                 return rs;
+             }
+@@ -3206,7 +3280,8 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 const uint32_t binst = static_cast<uint32_t>(c.inline_args[2] >> 32);
+                 if (!record_only) {
+                     const uint32_t oq_dw = (pstate.oq_slot_idx >= 0 && !pstate.oq_hw_open) ? 8u : 0u;
+-                    rs = dst_writer.ensure_budget(38u + oq_dw, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
++                    rs = dst_writer.ensure_budget(38u + oq_dw + a8xx_draw_wfi_budget() + a8xx_bindless_wfi_budget(),
++                                                  n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+@@ -3254,9 +3329,17 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     pstate.dstat.total_verts += static_cast<uint64_t>(vcount) * static_cast<uint64_t>(icount ? icount : 1u);
+                     pstate.dstat.total_inst += static_cast<uint64_t>(icount ? icount : 1u);
+                 }
+-                return emit_draw_primitives(dst_writer, prim_type, vstart, vcount, icount, binst,
+-                                            pstate.vs_dp_offset, pstate.vs_dp_dwords, emit_pr,
+-                                            emit_vfd_idx, emit_vfd_inst, emit_vs_dp);
++                rs = a8xx_draw_wfi_if_needed(dst_writer);
++                if (rs != NM_EMIT_OK) return rs;
++                rs = emit_draw_primitives(dst_writer, prim_type, vstart, vcount, icount, binst,
++                                          pstate.vs_dp_offset, pstate.vs_dp_dwords, emit_pr,
++                                          emit_vfd_idx, emit_vfd_inst, emit_vs_dp);
++                if (rs == NM_EMIT_OK) {
++                    pstate.a8xx_had_draw_since_bind = true;
++                    pstate.a8xx_fs_pre_upd_after_draw = true;
++                    pstate.a8xx_state_dirty_since_draw = false;
++                }
++                return rs;
+             }
+             case NM_CMD_DRAW_INDEXED_PRIMITIVES: {
+                 if (!dst_writer.in_pass() || !pstate.pipe_bound) return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+@@ -3281,7 +3364,8 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 }
+                 if (!record_only) {
+                     const uint32_t oq_dw = (pstate.oq_slot_idx >= 0 && !pstate.oq_hw_open) ? 8u : 0u;
+-                    rs = dst_writer.ensure_budget(46u + oq_dw, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
++                    rs = dst_writer.ensure_budget(46u + oq_dw + a8xx_draw_wfi_budget() + a8xx_bindless_wfi_budget(),
++                                                  n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+@@ -3339,11 +3423,19 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     pstate.dstat.total_verts += static_cast<uint64_t>(icount) * static_cast<uint64_t>(inst_cnt ? inst_cnt : 1u);
+                     pstate.dstat.total_inst += static_cast<uint64_t>(inst_cnt ? inst_cnt : 1u);
+                 }
+-                return emit_draw_indexed_primitives(dst_writer, prim_type, idx_va, idx_type,
+-                                                    icount, inst_cnt, voff, binst, idx_bytes,
+-                                                    pstate.vs_dp_offset, pstate.vs_dp_dwords,
+-                                                    pr_enable, pr_has_custom, pr_custom_idx, emit_pr,
+-                                                    emit_vfd_idx, emit_vfd_inst, emit_vs_dp);
++                rs = a8xx_draw_wfi_if_needed(dst_writer);
++                if (rs != NM_EMIT_OK) return rs;
++                rs = emit_draw_indexed_primitives(dst_writer, prim_type, idx_va, idx_type,
++                                                  icount, inst_cnt, voff, binst, idx_bytes,
++                                                  pstate.vs_dp_offset, pstate.vs_dp_dwords,
++                                                  pr_enable, pr_has_custom, pr_custom_idx, emit_pr,
++                                                  emit_vfd_idx, emit_vfd_inst, emit_vs_dp);
++                if (rs == NM_EMIT_OK) {
++                    pstate.a8xx_had_draw_since_bind = true;
++                    pstate.a8xx_fs_pre_upd_after_draw = true;
++                    pstate.a8xx_state_dirty_since_draw = false;
++                }
++                return rs;
+             }
+             case NM_CMD_DRAW_PRIMITIVES_INDIRECT: {
+                 if (!dst_writer.in_pass() || !pstate.pipe_bound) return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+@@ -3353,7 +3445,8 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 const uint32_t stride = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
+                 if (!record_only) {
+                     const uint32_t oq_dw = (pstate.oq_slot_idx >= 0 && !pstate.oq_hw_open) ? 8u : 0u;
+-                    rs = dst_writer.ensure_budget(32u + oq_dw, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
++                    rs = dst_writer.ensure_budget(32u + oq_dw + a8xx_draw_wfi_budget() + a8xx_bindless_wfi_budget(),
++                                                  n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+@@ -3387,7 +3480,15 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 pstate.last_vfd_inst_valid = false;
+                 pstate.last_vs_dp_valid = false;
+                 if (prof_is_armed()) pstate.dstat.draws++;
+-                return emit_draw_primitives_indirect(dst_writer, prim_type, indirect_va, draw_count, stride, dst_off, need_wfm, emit_pr);
++                rs = a8xx_draw_wfi_if_needed(dst_writer);
++                if (rs != NM_EMIT_OK) return rs;
++                rs = emit_draw_primitives_indirect(dst_writer, prim_type, indirect_va, draw_count, stride, dst_off, need_wfm, emit_pr);
++                if (rs == NM_EMIT_OK) {
++                    pstate.a8xx_had_draw_since_bind = true;
++                    pstate.a8xx_fs_pre_upd_after_draw = true;
++                    pstate.a8xx_state_dirty_since_draw = false;
++                }
++                return rs;
+             }
+             case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT: {
+                 if (!dst_writer.in_pass() || !pstate.pipe_bound) return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+@@ -3411,7 +3512,8 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 }
+                 if (!record_only) {
+                     const uint32_t oq_dw = (pstate.oq_slot_idx >= 0 && !pstate.oq_hw_open) ? 8u : 0u;
+-                    rs = dst_writer.ensure_budget(38u + oq_dw, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
++                    rs = dst_writer.ensure_budget(38u + oq_dw + a8xx_draw_wfi_budget() + a8xx_bindless_wfi_budget(),
++                                                  n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = attach_refs_for(idx);
+                     if (rs != NM_EMIT_OK) return rs;
+@@ -3454,9 +3556,17 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 pstate.last_vfd_inst_valid = false;
+                 pstate.last_vs_dp_valid = false;
+                 if (prof_is_armed()) pstate.dstat.draws++;
+-                return emit_draw_indexed_primitives_indirect(
++                rs = a8xx_draw_wfi_if_needed(dst_writer);
++                if (rs != NM_EMIT_OK) return rs;
++                rs = emit_draw_indexed_primitives_indirect(
+                     dst_writer, prim_type, idx_va, idx_type, max_indices, indirect_va, draw_count, stride, dst_off,
+                     pr_enable, pr_has_custom, pr_custom_idx, need_wfm, emit_pr);
++                if (rs == NM_EMIT_OK) {
++                    pstate.a8xx_had_draw_since_bind = true;
++                    pstate.a8xx_fs_pre_upd_after_draw = true;
++                    pstate.a8xx_state_dirty_since_draw = false;
++                }
++                return rs;
+             }
+             case NM_CMD_WAIT_FENCE:
+             case NM_CMD_SIGNAL_FENCE: {
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 9662ec4..dfcbd99 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -4,6 +4,7 @@
+ // `sheng-gpu-golden-capture/04_turnip_pm4_ir3/cffdump_decoded/07_api_boundary__pid2909__sub1.txt`.
+ // Uses Mesa 85fda3b36405 generated A7XX/A6XX pack builders exclusively — zero hand-rolled bitfields.
+ 
++#include "pm4_a740/a8xx_diag_switches.hpp"
+ #include "pm4_a740/fail_site.hpp"
+ #include "pm4_a740/gmem_a740.h"
+ #include "pm4_a740/ib_writer.hpp"
+@@ -4989,6 +4990,11 @@ NmEmitStatus emit_graphics_bindless_update(IbWriter &writer, uint8_t slot_mask)
+     // OPD2511 M2.2: A8XX SP_UPDATE_CNTL (0xab1f) has only VS..CS_STATE bits; bindless invalidation moved
+     // to SP_GFX_BINDLESS_INVALIDATE (0xab08). Mesa pin a6xx.xml:4953-4954 / CHIP >= A8XX semantics.
+     if (writer.is_a8xx()) {
++        if (nm::pm4::a8xx_bindless_wfi_enabled()) {
++            NmEmitStatus st = writer.emit_reg32(A6XX_SP_GFX_BINDLESS_INVALIDATE(.dword = 0xFFu));
++            if (st != NM_EMIT_OK) return st;
++            return writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++        }
+         return writer.emit_reg32(A6XX_SP_GFX_BINDLESS_INVALIDATE(.dword = eff_mask));
+     }
+     return writer.emit_reg32(SP_UPDATE_CNTL(A7XX, .gfx_bindless = eff_mask));
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 87bb830..5b9df16 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -17993,7 +17993,9 @@ static void test_m93_a8xx_bufferless_pc_vs_input_cntl() {
+         assert(::last_reg_value(sb.words, pc_vs_reg, &v));
+         assert((v & 0x3Fu) == 0u && ((v >> 6u) & 0x7u) == 1u);
+         assert(::last_reg_value(sb.words, sp_update_reg, &v));
+-        assert((v & (1u << 0u)) != 0u && (v & (1u << 4u)) != 0u);
++        // M9.4 may emit a later SP_UPDATE_CNTL(.fs_state=1) before same-PSO FS loads;
++        // the latest SP_UPDATE must carry FS_STATE.
++        assert((v & (1u << 4u)) != 0u);
+ 
+         uint32_t draws = 0u;
+         uint32_t frag_loads = 0u;
+@@ -18165,6 +18167,399 @@ static void test_m93_a8xx_bufferless_pc_vs_input_cntl() {
+     std::printf("PASS: M9.3 A8XX bufferless [[vertex_id]] PC_VS_INPUT_CNTL (4 paths, sideband=1/2, 5-draw FS const/UBO+Scissor, PSO switch)\n");
+ }
+ 
++
++// M9.4 regression: same-PSO consecutive draws updating FS UBO/constants (T7_2draws_fsbuf shape).
++// On A8XX the first FS state update after a completed draw must emit
++// SP_UPDATE_CNTL(A8XX, .fs_state=1) BEFORE its CP_LOAD_STATE6_FRAG packet(s), and never
++// after a load in the same draw. Also verifies the 4 env switches' PM4 order.
++static void test_m94_a8xx_fs_state_multi_draw_sync() {
++    auto set_env = [](const char *k, const char *v) {
++        if (v) ::setenv(k, v, 1);
++        else ::unsetenv(k);
++    };
++    const char *kPre = "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD";
++    const char *kDwfi = "NATIVE_METAL_A8XX_DRAW_WFI";
++    const char *kBwfi = "NATIVE_METAL_A8XX_BINDLESS_WFI";
++    const char *kRebind = "NATIVE_METAL_A8XX_FORCE_REBIND_PSO";
++    set_env(kPre, nullptr);
++    set_env(kDwfi, nullptr);
++    set_env(kBwfi, nullptr);
++    set_env(kRebind, nullptr);
++
++    const uint32_t spu_reg = SP_UPDATE_CNTL(A8XX, .dword = 0u).reg;
++    const uint32_t pc_reg = PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 0u, .sideband_cnt = 0u).reg;
++    const uint32_t bl_inv_reg = A6XX_SP_GFX_BINDLESS_INVALIDATE(.dword = 0u).reg;
++    enum : int { EV_SPU = 1, EV_FRAG, EV_DRAW, EV_WFI, EV_PC, EV_BLINV };
++    struct Ev {
++        int kind;
++        size_t idx;
++        uint32_t val;
++    };
++    auto scan_events = [&](const std::vector<uint32_t> &words) {
++        std::vector<Ev> ev;
++        for (size_t i = 0u; i < words.size();) {
++            const uint32_t hdr = words[i];
++            const uint32_t type = hdr >> 28u;
++            if (type == 4u) {
++                const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++                const uint32_t cnt = hdr & 0x7Fu;
++                const uint32_t val = (cnt > 0u && i + 1u < words.size()) ? words[i + 1u] : 0u;
++                if (base == spu_reg) ev.push_back({EV_SPU, i, val});
++                else if (base == pc_reg) ev.push_back({EV_PC, i, val});
++                else if (base == bl_inv_reg) ev.push_back({EV_BLINV, i, val});
++                i += 1u + cnt;
++            } else if (type == 7u) {
++                const uint32_t op = (hdr >> 16u) & 0x7Fu;
++                const uint32_t cnt = hdr & 0x7FFFu;
++                if (op == static_cast<uint32_t>(CP_LOAD_STATE6_FRAG)) {
++                    ev.push_back({EV_FRAG, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_DRAW_INDX_OFFSET)) {
++                    ev.push_back({EV_DRAW, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_WAIT_FOR_IDLE)) {
++                    ev.push_back({EV_WFI, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_CONTEXT_REG_BUNCH)) {
++                    for (uint32_t k = 0u; k + 1u < cnt && i + 2u + k < words.size(); k += 2u) {
++                        const uint32_t reg = words[i + 1u + k];
++                        const uint32_t val = words[i + 2u + k];
++                        if (reg == spu_reg) ev.push_back({EV_SPU, i, val});
++                        else if (reg == pc_reg) ev.push_back({EV_PC, i, val});
++                        else if (reg == bl_inv_reg) ev.push_back({EV_BLINV, i, val});
++                    }
++                }
++                i += 1u + cnt;
++            } else {
++                break;
++            }
++        }
++        return ev;
++    };
++
++    const uint64_t as_gen = 0xA840ULL;
++    auto push_pl = [](std::vector<uint8_t> &pl, const void *ptr, size_t n) -> uint32_t {
++        while (pl.size() % 8u != 0u) pl.push_back(0u);
++        const uint32_t off = static_cast<uint32_t>(pl.size());
++        pl.resize(off + n);
++        std::memcpy(pl.data() + off, ptr, n);
++        return off;
++    };
++    auto run_2draw = [&](bool second_bind, bool draw1_constants) {
++        std::vector<NmResourceDescriptor> ress = {
++            make_res(1, NM_RES_SHADER_BINARY, 0x0000000108000000ULL, 4096u, as_gen),
++            make_res(2, NM_RES_SHADER_BINARY, 0x0000000108001000ULL, 4096u, as_gen),
++            make_res(3, NM_RES_TEXTURE_2D, 0x0000000109000000ULL, 64ULL * 64ULL * 4ULL, as_gen,
++                     NM_FMT_BGRA8_UNORM, 64u, 64u, 256u, NM_LAYOUT_LINEAR),
++            make_res(4, NM_RES_BUFFER, 0x000000010A000000ULL, 64u, as_gen),
++            make_res(5, NM_RES_BUFFER, 0x000000010A001000ULL, 64u, as_gen),
++        };
++        NmRenderPassBeginPayload rp{};
++        rp.render_mode = NM_RENDER_MODE_SYSMEM;
++        rp.color_count = 1u;
++        rp.sample_count = 1u;
++        rp.render_width = 64u;
++        rp.render_height = 64u;
++        rp.colors[0].va = ress[2].gpu_addr.va;
++        rp.colors[0].size_bytes = ress[2].gpu_addr.size_bytes;
++        rp.colors[0].width = 64u;
++        rp.colors[0].height = 64u;
++        rp.colors[0].stride_bytes = 256u;
++        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[0].layout = NM_LAYOUT_LINEAR;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++
++        NmRenderPipelinePayload pso{};
++        pso.vs_va = ress[0].gpu_addr.va;
++        pso.fs_va = ress[1].gpu_addr.va;
++        pso.vs_constlen_vec4s = 4u;
++        pso.fs_constlen_vec4s = 4u;
++        pso.vs_instrlen = 1u;
++        pso.fs_instrlen = 1u;
++        pso.vs_full_regs = 4u;
++        pso.fs_full_regs = 4u;
++        pso.vs_half_regs = 2u;
++        pso.fs_half_regs = 2u;
++        pso.vs_branchstack = 1u;
++        pso.fs_branchstack = 1u;
++        pso.vpc_stride = 4u;
++        pso.pos_loc = 0u;
++        pso.psize_loc = 255u;
++        pso.vs_out_count = 1u;
++        pso.vs_out_reg[0] = 0u;
++        pso.vs_vpc_dst[0] = 0u;
++        pso.vfd_vertex_regid = 0u;
++        pso.vfd_instance_regid = 0xFCu;
++        pso.ps_ij_persp_pixel_regid = 0xFCu;
++        pso.sample_count = 1u;
++        pso.color_write_mask = 0xFu;
++        pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++        pso.ps_output_regid = 0u;
++        pso.fs_flags = 0u;
++
++        std::vector<uint8_t> pl;
++        const uint32_t rp_off = push_pl(pl, &rp, sizeof(rp));
++        const uint32_t pso_off = push_pl(pl, &pso, sizeof(pso));
++        const uint32_t fc_data[4] = {0x3F800000u, 0u, 0u, 0x3F800000u};
++        const uint32_t fc_off = push_pl(pl, fc_data, sizeof(fc_data));
++
++        std::vector<NmCommandRecord> cmds;
++        std::vector<NmRelocEntry> rels;
++        auto add_cmd = [&](NmCommandRecord c, int res_idx0 = -1, int res_idx1 = -1) {
++            c.pass_id = 1u;
++            c.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++            const uint32_t ci = static_cast<uint32_t>(cmds.size());
++            cmds.push_back(c);
++            if (res_idx0 >= 0) {
++                rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx0), 0u,
++                                            ress[static_cast<size_t>(res_idx0)].gpu_addr.va, 1u, 0u});
++            }
++            if (res_idx1 >= 0) {
++                rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx1), 0u,
++                                            ress[static_cast<size_t>(res_idx1)].gpu_addr.va, 1u, 0u});
++            }
++        };
++        {
++            NmCommandRecord bp{};
++            bp.opcode = NM_CMD_BEGIN_PASS;
++            bp.resource_start = 2u;
++            bp.resource_count = 1u;
++            bp.payload_offset = rp_off;
++            bp.payload_bytes = sizeof(rp);
++            bp.inline_args[0] = 1u;
++            bp.inline_args[1] = 1u;
++            add_cmd(bp, 2);
++        }
++        auto add_bind = [&]() {
++            NmCommandRecord bind{};
++            bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++            bind.resource_start = 0u;
++            bind.resource_count = 2u;
++            bind.payload_offset = pso_off;
++            bind.payload_bytes = sizeof(pso);
++            add_cmd(bind, 0, 1);
++        };
++        auto add_draw = [&]() {
++            NmCommandRecord draw{};
++            draw.opcode = NM_CMD_DRAW_PRIMITIVES;
++            draw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++            draw.inline_args[1] = 0ULL | (3ULL << 32);
++            draw.inline_args[2] = 1ULL;
++            add_cmd(draw);
++        };
++        auto add_ubo = [&](uint32_t res_idx) {
++            NmCommandRecord ubo{};
++            ubo.opcode = NM_CMD_SET_SHADER_UBO;
++            ubo.resource_start = res_idx;
++            ubo.resource_count = 1u;
++            ubo.inline_args[0] = 4u; // FS
++            ubo.inline_args[1] = 0u; // ubo slot 0
++            ubo.inline_args[2] = ress[res_idx].gpu_addr.va;
++            ubo.inline_args[3] = 16ULL;
++            add_cmd(ubo, static_cast<int>(res_idx));
++        };
++        add_bind();
++        add_ubo(3u);
++        add_draw();
++        if (second_bind) add_bind();
++        if (draw1_constants) {
++            NmCommandRecord fc{};
++            fc.opcode = NM_CMD_SET_GRAPHICS_CONSTANTS;
++            fc.payload_offset = fc_off;
++            fc.payload_bytes = 16u;
++            fc.inline_args[0] = 4u; // FS
++            fc.inline_args[1] = 0u;
++            add_cmd(fc);
++        }
++        add_ubo(4u);
++        add_draw();
++        {
++            NmCommandRecord ep{};
++            ep.opcode = NM_CMD_END_PASS;
++            ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++            ep.pass_id = 1u;
++            ep.inline_args[0] = 1u;
++            cmds.push_back(ep);
++        }
++        auto bytes = build_batch(as_gen, cmds, ress, rels, {}, pl);
++        nm::pm4::IbLimits lim{};
++        lim.chip_id = NM_ADRENO840_CHIP_ID;
++        lim.max_dwords_per_ib = 65536u;
++        lim.emit_ib1_preamble = false;
++        nm::pm4::SegmentedBatch sb{};
++        assert(nm::pm4::emit_command_batch(bytes.data(), bytes.size(), as_gen, lim, sb) == NM_EMIT_OK);
++        return sb.words;
++    };
++
++    // 1. Default main fix: exactly one SP_UPDATE_CNTL(.fs_state=1) between draw0 and draw1,
++    //    positioned before the first FS CP_LOAD_STATE6_FRAG and before draw1.
++    {
++        auto words = run_2draw(false, false);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        size_t frag_after0 = SIZE_MAX;
++        uint32_t bind_spu_count = 0u;
++        size_t pre_spu_idx = SIZE_MAX;
++        size_t pre_spu_count = 0u;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_SPU) {
++                if ((e.val & 0x1Fu) == 0x1Fu) bind_spu_count++;
++                if (d0 != SIZE_MAX && d1 == SIZE_MAX && (e.val & 0x1Fu) == 0x10u) {
++                    if (pre_spu_count == 0u) pre_spu_idx = e.idx;
++                    pre_spu_count++;
++                }
++            } else if (e.kind == EV_FRAG && d0 != SIZE_MAX && d1 == SIZE_MAX && frag_after0 == SIZE_MAX) {
++                frag_after0 = e.idx;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(bind_spu_count >= 1u);
++        assert(pre_spu_count == 1u);
++        assert(frag_after0 != SIZE_MAX);
++        assert(pre_spu_idx < frag_after0 && frag_after0 < d1);
++        size_t wfi_between = 0u;
++        for (const auto &e : ev) {
++            if (e.kind == EV_WFI && e.idx > d0 && e.idx < d1) wfi_between++;
++        }
++        assert(wfi_between == 0u);
++    }
++
++    // 2. Multiple FS updates in same draw: one pre-update before all of them; no SP_UPDATE
++    //    between the two loads or after them before draw1 (never clears the new loads).
++    {
++        auto words = run_2draw(false, true);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        std::vector<size_t> frags;
++        std::vector<size_t> spus;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_FRAG && d0 != SIZE_MAX && d1 == SIZE_MAX) {
++                frags.push_back(e.idx);
++            } else if (e.kind == EV_SPU && d0 != SIZE_MAX && d1 == SIZE_MAX && (e.val & 0x1Fu) == 0x10u) {
++                spus.push_back(e.idx);
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(frags.size() == 2u);
++        assert(spus.size() == 1u);
++        assert(spus[0] < frags[0]);
++        assert(spus[0] < frags[1]);
++        assert(frags[1] < d1);
++    }
++
++    // 3. NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=0 restores no pre-update.
++    {
++        set_env(kPre, "0");
++        auto words = run_2draw(false, false);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        size_t pre_count = 0u;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_SPU && d0 != SIZE_MAX && d1 == SIZE_MAX && (e.val & 0x1Fu) == 0x10u) {
++                pre_count++;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(pre_count == 0u);
++        set_env(kPre, nullptr);
++    }
++
++    // 4. NATIVE_METAL_A8XX_DRAW_WFI=1 inserts CP_WAIT_FOR_IDLE after draw0's FS load and
++    //    before draw1 when state changed since the previous same-PSO draw.
++    {
++        set_env(kDwfi, "1");
++        auto words = run_2draw(false, false);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        size_t frag_idx = SIZE_MAX;
++        size_t wfi_idx = SIZE_MAX;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_FRAG && d0 != SIZE_MAX && d1 == SIZE_MAX && frag_idx == SIZE_MAX) {
++                frag_idx = e.idx;
++            } else if (e.kind == EV_WFI && d0 != SIZE_MAX && d1 == SIZE_MAX && wfi_idx == SIZE_MAX) {
++                wfi_idx = e.idx;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(frag_idx != SIZE_MAX && wfi_idx != SIZE_MAX);
++        assert(wfi_idx > frag_idx && wfi_idx < d1);
++        set_env(kDwfi, nullptr);
++    }
++
++    // 5. NATIVE_METAL_A8XX_FORCE_REBIND_PSO=1 bypasses last_pipe_valid dedup for same PSO.
++    {
++        auto words_dedup = run_2draw(true, false);
++        auto ev_dedup = scan_events(words_dedup);
++        uint32_t bind_spu_dedup = 0u;
++        for (const auto &e : ev_dedup) {
++            if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) bind_spu_dedup++;
++        }
++        set_env(kRebind, "1");
++        auto words_rebind = run_2draw(true, false);
++        auto ev_rebind = scan_events(words_rebind);
++        uint32_t bind_spu_rebind = 0u;
++        for (const auto &e : ev_rebind) {
++            if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) bind_spu_rebind++;
++        }
++        set_env(kRebind, nullptr);
++        assert(bind_spu_dedup == 1u);
++        assert(bind_spu_rebind >= 2u);
++    }
++
++    // 6. NATIVE_METAL_A8XX_BINDLESS_WFI=1 forces SP_GFX_BINDLESS_INVALIDATE=0xFF followed
++    //    immediately by CP_WAIT_FOR_IDLE.
++    {
++        auto run_bl = [&]() {
++            nm::pm4::IbLimits lim{};
++            lim.chip_id = NM_ADRENO840_CHIP_ID;
++            lim.emit_ib1_preamble = false;
++            lim.max_dwords_per_ib = 4096u;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(256u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++            assert(nm::pm4::emit_graphics_bindless_update(w, 0x2u) == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch sb{};
++            assert(w.finish(sb) == NM_EMIT_OK);
++            return sb.words;
++        };
++        auto words_off = run_bl();
++        auto ev_off = scan_events(words_off);
++        bool saw_bl_off = false;
++        for (const auto &e : ev_off) {
++            if (e.kind == EV_BLINV) { saw_bl_off = true; assert(e.val == 0x2u); }
++            assert(e.kind != EV_WFI);
++        }
++        assert(saw_bl_off);
++        set_env(kBwfi, "1");
++        auto words_on = run_bl();
++        auto ev_on = scan_events(words_on);
++        bool saw_bl_on = false, saw_wfi_after = false;
++        for (const auto &e : ev_on) {
++            if (e.kind == EV_BLINV) {
++                saw_bl_on = true;
++                assert(e.val == 0xFFu);
++                // WFI emitted directly after the 2-word PKT4 register write.
++                for (const auto &w : ev_on) {
++                    if (w.kind == EV_WFI && w.idx == e.idx + 2u) saw_wfi_after = true;
++                }
++            }
++        }
++        set_env(kBwfi, nullptr);
++        assert(saw_bl_on && saw_wfi_after);
++    }
++
++    std::printf("PASS: M9.4 A8XX same-PSO FS state pre-update ordering + 4 diagnostic switches PM4 checks\n");
++}
++
+ int main(int argc, char **argv) {
+     test_standalone_scanout();
+     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
+@@ -21025,6 +21420,7 @@ int main(int argc, char **argv) {
+     test_m91_a8xx_wave64_sideband_static_fixes();
+     test_m92_op42_op1_invalid_argument_regressions();
+     test_m93_a8xx_bufferless_pc_vs_input_cntl();
++    test_m94_a8xx_fs_state_multi_draw_sync();
+     std::printf("PASS: pm4_a740_test (M7-A840-GMEM18MiB/M65-A8XX-YCbCr-BarrierQuirk/Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 830559f..e4113a1 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -162,6 +162,7 @@ static inline kern_return_t nm_v2_mach_vm_region_recurse(vm_map_read_t target_ta
+ #include "NativeMetalXR10.h"
+ #include "native_metal/command_batch.h"
+ #include "native_metal/resource_contract.h"
++#include "../../cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp"
+ #include "../../cpp/pm4-a740/include/pm4_a740/descriptors_a740.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/ubwc_a740.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h"
+@@ -170,11 +171,14 @@ static inline kern_return_t nm_v2_mach_vm_region_recurse(vm_map_read_t target_ta
+ // files under /tmp sets the equivalent environment variable(s) at plugin load (constructor)
+ // before any lazy static env caches run. When the files are absent this costs only the
+ // one-time access() checks at load; zero per-frame/per-submit overhead.
+-static void nm_v2_apply_tmp_env_switch(const char *path, const char *env_name) {
++static void nm_v2_apply_tmp_env_switch_value(const char *path, const char *env_name, const char *value) {
+     if (::access(path, F_OK) == 0) {
+-        ::setenv(env_name, "1", 1);
++        ::setenv(env_name, value, 1);
+     }
+ }
++static void nm_v2_apply_tmp_env_switch(const char *path, const char *env_name) {
++    nm_v2_apply_tmp_env_switch_value(path, env_name, "1");
++}
+ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
+     nm_v2_apply_tmp_env_switch("/tmp/nm_disable_seed_cache", "NATIVE_METAL_DISABLE_SEED_CACHE");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_disable_seed_cache", "NATIVE_METAL_DISABLE_DISK_CACHE");
+@@ -185,6 +189,12 @@ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
+     nm_v2_apply_tmp_env_switch("/tmp/nm_force_sysmem", "NATIVE_METAL_FORCE_SYSMEM");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_iosurface_always_flush", "NATIVE_METAL_IOSURFACE_ALWAYS_FLUSH");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_iosurface_always_flush", "NATIVE_METAL_SYNC_SUBMIT");
++    // OPD2511 M9.4: A8XX same-PSO multi-draw FS state sync diagnostic switches.
++    nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_fs_state_pre_upd", "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD");
++    nm_v2_apply_tmp_env_switch_value("/tmp/nm_a8xx_fs_state_pre_upd_off", "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", "0");
++    nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_draw_wfi", "NATIVE_METAL_A8XX_DRAW_WFI");
++    nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_bindless_wfi", "NATIVE_METAL_A8XX_BINDLESS_WFI");
++    nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_force_rebind_pso", "NATIVE_METAL_A8XX_FORCE_REBIND_PSO");
+ }
+ 
+ struct NMV2Lock {
+@@ -37282,9 +37292,16 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+     }
+     uint32_t blCount = 0u;
+ 
+-    const BOOL pipelineJustChanged = _pipelineStateDirty;
++    BOOL a8xxForceRebind = NO;
++    if (nm::pm4::a8xx_force_rebind_pso_enabled() &&
++        nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)) == NM_ADRENO840_CHIP_ID &&
++        (_fsDirtyBufMask != 0u || _fsDirectUboDirtyBufMask != 0u || _fsBindlessDirty ||
++         _vsDirtyBufMask != 0u || _vsDirectUboDirtyBufMask != 0u || _vsBindlessDirty)) {
++        a8xxForceRebind = YES;
++    }
++    const BOOL pipelineJustChanged = _pipelineStateDirty || a8xxForceRebind;
+     BOOL needDepthBias = _depthBiasDirty;
+-    if (_pipelineStateDirty) {
++    if (pipelineJustChanged) {
+         if (_pipeline->_vsPvtMemBO) nm_v2_cb_retain_fast(_cmdBuf, _pipeline->_vsPvtMemBO);
+         if (_pipeline->_fsPvtMemBO) nm_v2_cb_retain_fast(_cmdBuf, _pipeline->_fsPvtMemBO);
+         NMV2DeviceState *sdsDevSt = nm_v2_cb_device_state(_cmdBuf);
