@@ -1,0 +1,625 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+index 27f5ed3..857f0f9 100755
+--- a/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+@@ -1,8 +1,11 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+-// OPD2511 M9.4: lightweight A8XX same-PSO multi-draw FS state synchronization
++// OPD2511 M9.4/M9.5: lightweight A8XX same-PSO multi-draw FS state synchronization
+ // diagnostic switches. Environment values are read dynamically so tests / the
+ // non-SIP runtime can toggle them without restart; the ObjC plugin constructor
+ // maps /tmp/nm_a8xx_* files to the same environment variables for SIP WindowServer.
++// M9.5 on-device result: FS_STATE_PRE_UPD=1 clears FS textures/UBOs that are not
++// re-emitted (black wallpaper/Dock) and did NOT fix T7; FORCE_REBIND_PSO=1 is the
++// proven 0/50 fix and is now the default. Both remain runtime-overridable.
+ #pragma once
+ 
+ #include <cstdlib>
+@@ -18,9 +21,9 @@ inline bool a8xx_diag_env_enabled(const char *name, bool default_on) {
+     return true;
+ }
+ 
+-// Main fix switch: default ON; NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=0 restores old behavior.
++// Diagnostic switch (M9.5): default OFF; NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=1 enables.
+ inline bool a8xx_fs_state_pre_upd_enabled() {
+-    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", true);
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", false);
+ }
+ 
+ // Diagnostic switches: default OFF, =1 enables.
+@@ -30,8 +33,10 @@ inline bool a8xx_draw_wfi_enabled() {
+ inline bool a8xx_bindless_wfi_enabled() {
+     return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_BINDLESS_WFI", false);
+ }
++// Main fix switch (M9.5): default ON on Adreno 840 (A8XX); =0 or
++// /tmp/nm_a8xx_force_rebind_pso_off restores the old no-rebind behavior.
+ inline bool a8xx_force_rebind_pso_enabled() {
+-    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FORCE_REBIND_PSO", false);
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FORCE_REBIND_PSO", true);
+ }
+ 
+ } // namespace nm::pm4
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 5b9df16..260a3e3 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -22,6 +22,7 @@
+ #include "pm4_a740/descriptors_a740.h"
+ #include "pm4_a740/pm4_a740_cabi.h"
+ #include "pm4_a740/ubwc_a740.h"
++#include "pm4_a740/a8xx_diag_switches.hpp"
+ #include "a8xx_reg_allowlist.h"
+ 
+ // Last value written to `reg` by PKT4 or CP_CONTEXT_REG_BUNCH in a PM4 word stream.
+@@ -18185,6 +18186,9 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+     set_env(kDwfi, nullptr);
+     set_env(kBwfi, nullptr);
+     set_env(kRebind, nullptr);
++    // M9.5 defaults: FS_STATE_PRE_UPD off (harmful/unnecessary), FORCE_REBIND_PSO on.
++    assert(!nm::pm4::a8xx_fs_state_pre_upd_enabled());
++    assert(nm::pm4::a8xx_force_rebind_pso_enabled());
+ 
+     const uint32_t spu_reg = SP_UPDATE_CNTL(A8XX, .dword = 0u).reg;
+     const uint32_t pc_reg = PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 0u, .sideband_cnt = 0u).reg;
+@@ -18389,9 +18393,32 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+         return sb.words;
+     };
+ 
+-    // 1. Default main fix: exactly one SP_UPDATE_CNTL(.fs_state=1) between draw0 and draw1,
+-    //    positioned before the first FS CP_LOAD_STATE6_FRAG and before draw1.
++    // 1a. M9.5 default: FS_STATE_PRE_UPD is OFF, so no SP_UPDATE_CNTL(.fs_state=1)
++    //     is emitted between same-PSO draws without a pipeline re-bind.
+     {
++        auto words = run_2draw(false, false);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        uint32_t bind_spu_count = 0u;
++        size_t pre_spu_count = 0u;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_SPU) {
++                if ((e.val & 0x1Fu) == 0x1Fu) bind_spu_count++;
++                if (d0 != SIZE_MAX && d1 == SIZE_MAX && (e.val & 0x1Fu) == 0x10u) pre_spu_count++;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(bind_spu_count == 1u);
++        assert(pre_spu_count == 0u);
++    }
++
++    // 1b. Explicit NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=1 still emits exactly one pre-update
++    //     between draw0 and draw1, positioned before the first FS CP_LOAD_STATE6_FRAG and draw1.
++    {
++        set_env(kPre, "1");
+         auto words = run_2draw(false, false);
+         auto ev = scan_events(words);
+         size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
+@@ -18423,11 +18450,13 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+             if (e.kind == EV_WFI && e.idx > d0 && e.idx < d1) wfi_between++;
+         }
+         assert(wfi_between == 0u);
++        set_env(kPre, nullptr);
+     }
+ 
+-    // 2. Multiple FS updates in same draw: one pre-update before all of them; no SP_UPDATE
+-    //    between the two loads or after them before draw1 (never clears the new loads).
++    // 2. Multiple FS updates in same draw (PRE_UPD explicitly on): one pre-update before all
++    //    of them; no SP_UPDATE between the two loads or after them before draw1.
+     {
++        set_env(kPre, "1");
+         auto words = run_2draw(false, true);
+         auto ev = scan_events(words);
+         size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
+@@ -18449,9 +18478,10 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+         assert(spus[0] < frags[0]);
+         assert(spus[0] < frags[1]);
+         assert(frags[1] < d1);
++        set_env(kPre, nullptr);
+     }
+ 
+-    // 3. NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=0 restores no pre-update.
++    // 3. NATIVE_METAL_A8XX_FS_STATE_PRE_UPD=0 explicitly restores no pre-update.
+     {
+         set_env(kPre, "0");
+         auto words = run_2draw(false, false);
+@@ -18496,24 +18526,26 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+         set_env(kDwfi, nullptr);
+     }
+ 
+-    // 5. NATIVE_METAL_A8XX_FORCE_REBIND_PSO=1 bypasses last_pipe_valid dedup for same PSO.
++    // 5. FORCE_REBIND_PSO (M9.5 default ON): bypasses last_pipe_valid dedup for same PSO;
++    //    =0 restores dedup; =1 re-enables.
+     {
++        auto count_bind_spu = [&](const std::vector<uint32_t> &words) {
++            auto ev = scan_events(words);
++            uint32_t n = 0u;
++            for (const auto &e : ev) {
++                if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) n++;
++            }
++            return n;
++        };
++        auto words_default = run_2draw(true, false);
++        assert(count_bind_spu(words_default) >= 2u);
++        set_env(kRebind, "0");
+         auto words_dedup = run_2draw(true, false);
+-        auto ev_dedup = scan_events(words_dedup);
+-        uint32_t bind_spu_dedup = 0u;
+-        for (const auto &e : ev_dedup) {
+-            if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) bind_spu_dedup++;
+-        }
++        assert(count_bind_spu(words_dedup) == 1u);
+         set_env(kRebind, "1");
+         auto words_rebind = run_2draw(true, false);
+-        auto ev_rebind = scan_events(words_rebind);
+-        uint32_t bind_spu_rebind = 0u;
+-        for (const auto &e : ev_rebind) {
+-            if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) bind_spu_rebind++;
+-        }
++        assert(count_bind_spu(words_rebind) >= 2u);
+         set_env(kRebind, nullptr);
+-        assert(bind_spu_dedup == 1u);
+-        assert(bind_spu_rebind >= 2u);
+     }
+ 
+     // 6. NATIVE_METAL_A8XX_BINDLESS_WFI=1 forces SP_GFX_BINDLESS_INVALIDATE=0xFF followed
+@@ -18560,6 +18592,369 @@ static void test_m94_a8xx_fs_state_multi_draw_sync() {
+     std::printf("PASS: M9.4 A8XX same-PSO FS state pre-update ordering + 4 diagnostic switches PM4 checks\n");
+ }
+ 
++
++// M9.5 regression: FORCE_REBIND_PSO is now the default A8XX fix (FS_STATE_PRE_UPD default off),
++// and a same-PSO pipeline re-bind must restore every state overwritten by
++// emit_render_pipeline_state[_dynamic]: VFD_CNTL_0/SET_VERTEX_BUFFERS (TNTCloud vertex-buffer
++// loss), PC_VS_INPUT_CNTL, FS UBO/constants, VS/FS direct UBOS, depth bias, FS prefetch.
++// This test models the ObjC forceRebind bundle: BIND_RENDER_PIPELINE -> SET_VERTEX_BUFFERS ->
++// FS SET_SHADER_UBO -> DRAW, repeated for draw 1 with a different FS UBO.
++static void test_m95_a8xx_force_rebind_default_restore_vb() {
++    auto set_env = [](const char *k, const char *v) {
++        if (v) ::setenv(k, v, 1);
++        else ::unsetenv(k);
++    };
++    const char *kPre = "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD";
++    const char *kRebind = "NATIVE_METAL_A8XX_FORCE_REBIND_PSO";
++    set_env(kPre, nullptr);
++    set_env(kRebind, nullptr);
++    set_env("NATIVE_METAL_A8XX_DRAW_WFI", nullptr);
++    set_env("NATIVE_METAL_A8XX_BINDLESS_WFI", nullptr);
++    assert(!nm::pm4::a8xx_fs_state_pre_upd_enabled());
++    assert(nm::pm4::a8xx_force_rebind_pso_enabled());
++
++    const uint32_t vfd0_reg = A6XX_VFD_CNTL_0(.fetch_cnt = 0u, .decode_cnt = 0u).reg;
++    const uint32_t vfd0_zero = static_cast<uint32_t>(A6XX_VFD_CNTL_0(.fetch_cnt = 0u, .decode_cnt = 0u).value);
++    const uint32_t vfd0_attr2 = static_cast<uint32_t>(A6XX_VFD_CNTL_0(.fetch_cnt = 2u, .decode_cnt = 2u).value);
++    const uint32_t pc_reg = PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 0u, .sideband_cnt = 0u).reg;
++    const uint32_t pc_attr2 = static_cast<uint32_t>(
++        PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 2u, .sideband_cnt = 1u).value);
++    const uint32_t spu_reg = SP_UPDATE_CNTL(A8XX, .dword = 0u).reg;
++
++    enum : int { EV_SPU = 1, EV_FRAG, EV_DRAW, EV_WFI, EV_VFD0, EV_PC };
++    struct Ev {
++        int kind;
++        size_t idx;
++        uint32_t val;
++    };
++    auto scan_events = [&](const std::vector<uint32_t> &words) {
++        std::vector<Ev> ev;
++        for (size_t i = 0u; i < words.size();) {
++            const uint32_t hdr = words[i];
++            const uint32_t type = hdr >> 28u;
++            if (type == 4u) {
++                const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++                const uint32_t cnt = hdr & 0x7Fu;
++                for (uint32_t k = 0u; k < cnt && i + 1u + k < words.size(); ++k) {
++                    const uint32_t reg = base + k;
++                    const uint32_t val = words[i + 1u + k];
++                    if (reg == spu_reg) ev.push_back({EV_SPU, i, val});
++                    else if (reg == vfd0_reg) ev.push_back({EV_VFD0, i, val});
++                    else if (reg == pc_reg) ev.push_back({EV_PC, i, val});
++                }
++                i += 1u + cnt;
++            } else if (type == 7u) {
++                const uint32_t op = (hdr >> 16u) & 0x7Fu;
++                const uint32_t cnt = hdr & 0x7FFFu;
++                if (op == static_cast<uint32_t>(CP_LOAD_STATE6_FRAG)) {
++                    ev.push_back({EV_FRAG, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_DRAW_INDX_OFFSET)) {
++                    ev.push_back({EV_DRAW, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_WAIT_FOR_IDLE)) {
++                    ev.push_back({EV_WFI, i, 0u});
++                } else if (op == static_cast<uint32_t>(CP_CONTEXT_REG_BUNCH)) {
++                    for (uint32_t k = 0u; k + 1u < cnt && i + 2u + k < words.size(); k += 2u) {
++                        const uint32_t reg = words[i + 1u + k];
++                        const uint32_t val = words[i + 2u + k];
++                        if (reg == spu_reg) ev.push_back({EV_SPU, i, val});
++                        else if (reg == vfd0_reg) ev.push_back({EV_VFD0, i, val});
++                        else if (reg == pc_reg) ev.push_back({EV_PC, i, val});
++                    }
++                }
++                i += 1u + cnt;
++            } else {
++                break;
++            }
++        }
++        return ev;
++    };
++
++    const uint64_t as_gen = 0xA840ULL;
++    const uint64_t vb_va = 0x000000010A001000ULL;
++    const uint64_t ubo0_va = 0x000000010A002000ULL;
++    const uint64_t ubo1_va = 0x000000010A003000ULL;
++    auto push_pl = [](std::vector<uint8_t> &pl, const void *ptr, size_t n) -> uint32_t {
++        while (pl.size() % 8u != 0u) pl.push_back(0u);
++        const uint32_t off = static_cast<uint32_t>(pl.size());
++        pl.resize(off + n);
++        std::memcpy(pl.data() + off, ptr, n);
++        return off;
++    };
++    auto run_batch = [&](bool second_bind, bool second_vb) {
++        std::vector<NmResourceDescriptor> ress = {
++            make_res(1, NM_RES_SHADER_BINARY, 0x0000000108000000ULL, 4096u, as_gen),
++            make_res(2, NM_RES_SHADER_BINARY, 0x0000000108001000ULL, 4096u, as_gen),
++            make_res(3, NM_RES_TEXTURE_2D, 0x0000000109000000ULL, 64ULL * 64ULL * 4ULL, as_gen,
++                     NM_FMT_BGRA8_UNORM, 64u, 64u, 256u, NM_LAYOUT_LINEAR),
++            make_res(4, NM_RES_BUFFER, vb_va, 64u, as_gen),
++            make_res(5, NM_RES_BUFFER, ubo0_va, 64u, as_gen),
++            make_res(6, NM_RES_BUFFER, ubo1_va, 64u, as_gen),
++        };
++        NmRenderPassBeginPayload rp{};
++        rp.render_mode = NM_RENDER_MODE_SYSMEM;
++        rp.color_count = 1u;
++        rp.sample_count = 1u;
++        rp.render_width = 64u;
++        rp.render_height = 64u;
++        rp.colors[0].va = ress[2].gpu_addr.va;
++        rp.colors[0].size_bytes = ress[2].gpu_addr.size_bytes;
++        rp.colors[0].width = 64u;
++        rp.colors[0].height = 64u;
++        rp.colors[0].stride_bytes = 256u;
++        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[0].layout = NM_LAYOUT_LINEAR;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++
++        NmRenderPipelinePayload pso{};
++        pso.vs_va = ress[0].gpu_addr.va;
++        pso.fs_va = ress[1].gpu_addr.va;
++        pso.vs_constlen_vec4s = 4u;
++        pso.fs_constlen_vec4s = 4u;
++        pso.vs_instrlen = 1u;
++        pso.fs_instrlen = 1u;
++        pso.vs_full_regs = 4u;
++        pso.fs_full_regs = 4u;
++        pso.vs_half_regs = 2u;
++        pso.fs_half_regs = 2u;
++        pso.vs_branchstack = 1u;
++        pso.fs_branchstack = 1u;
++        pso.vpc_stride = 8u;
++        pso.pos_loc = 0u;
++        pso.psize_loc = 255u;
++        pso.vs_out_count = 1u;
++        pso.vs_out_reg[0] = 0u;
++        pso.vs_vpc_dst[0] = 0u;
++        pso.vfd_vertex_regid = 0u;
++        pso.vfd_instance_regid = 0xFCu;
++        pso.ps_ij_persp_pixel_regid = 0xFCu;
++        pso.sample_count = 1u;
++        pso.color_write_mask = 0xFu;
++        pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++        pso.ps_output_regid = 0u;
++        pso.fs_flags = 0u;
++
++        NmVertexInputPayload vi{};
++        vi.binding_count = 1u;
++        vi.attr_count = 2u;
++        vi.bindings[0].va = vb_va;
++        vi.bindings[0].size_bytes = 64u;
++        vi.bindings[0].stride = 16u;
++        vi.bindings[0].step_function = 0u;
++        vi.attrs[0] = {0u, 0u, NM_VTX_FMT_FLOAT3, 0u};
++        vi.attrs[1] = {0u, 12u, NM_VTX_FMT_FLOAT, 3u};
++
++        std::vector<uint8_t> pl;
++        const uint32_t rp_off = push_pl(pl, &rp, sizeof(rp));
++        const uint32_t pso_off = push_pl(pl, &pso, sizeof(pso));
++        const uint32_t vi_off = push_pl(pl, &vi, sizeof(vi));
++
++        std::vector<NmCommandRecord> cmds;
++        std::vector<NmRelocEntry> rels;
++        auto add_cmd = [&](NmCommandRecord c, int res_idx0 = -1, int res_idx1 = -1) {
++            c.pass_id = 1u;
++            c.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++            const uint32_t ci = static_cast<uint32_t>(cmds.size());
++            cmds.push_back(c);
++            if (res_idx0 >= 0) {
++                rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx0), 0u,
++                                            ress[static_cast<size_t>(res_idx0)].gpu_addr.va, 1u, 0u});
++            }
++            if (res_idx1 >= 0) {
++                rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx1), 0u,
++                                            ress[static_cast<size_t>(res_idx1)].gpu_addr.va, 1u, 0u});
++            }
++        };
++        {
++            NmCommandRecord bp{};
++            bp.opcode = NM_CMD_BEGIN_PASS;
++            bp.resource_start = 2u;
++            bp.resource_count = 1u;
++            bp.payload_offset = rp_off;
++            bp.payload_bytes = sizeof(rp);
++            bp.inline_args[0] = 1u;
++            bp.inline_args[1] = 1u;
++            add_cmd(bp, 2);
++        }
++        auto add_bind = [&]() {
++            NmCommandRecord bind{};
++            bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++            bind.resource_start = 0u;
++            bind.resource_count = 2u;
++            bind.payload_offset = pso_off;
++            bind.payload_bytes = sizeof(pso);
++            add_cmd(bind, 0, 1);
++        };
++        auto add_vb = [&]() {
++            NmCommandRecord svb{};
++            svb.opcode = NM_CMD_SET_VERTEX_BUFFERS;
++            svb.payload_offset = vi_off;
++            svb.payload_bytes = sizeof(vi);
++            add_cmd(svb);
++        };
++        auto add_ubo = [&](uint32_t res_idx) {
++            NmCommandRecord ubo{};
++            ubo.opcode = NM_CMD_SET_SHADER_UBO;
++            ubo.resource_start = res_idx;
++            ubo.resource_count = 1u;
++            ubo.inline_args[0] = 4u;
++            ubo.inline_args[1] = 0u;
++            ubo.inline_args[2] = ress[res_idx].gpu_addr.va;
++            ubo.inline_args[3] = 16ULL;
++            add_cmd(ubo, static_cast<int>(res_idx));
++        };
++        auto add_draw = [&]() {
++            NmCommandRecord draw{};
++            draw.opcode = NM_CMD_DRAW_PRIMITIVES;
++            draw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++            draw.inline_args[1] = 0ULL | (3ULL << 32);
++            draw.inline_args[2] = 1ULL;
++            add_cmd(draw);
++        };
++        add_bind();
++        add_vb();
++        add_ubo(4u);
++        add_draw();
++        if (second_bind) add_bind();
++        if (second_vb) add_vb();
++        add_ubo(5u);
++        add_draw();
++        {
++            NmCommandRecord ep{};
++            ep.opcode = NM_CMD_END_PASS;
++            ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++            ep.pass_id = 1u;
++            ep.inline_args[0] = 1u;
++            cmds.push_back(ep);
++        }
++        auto bytes = build_batch(as_gen, cmds, ress, rels, {}, pl);
++        nm::pm4::IbLimits lim{};
++        lim.chip_id = NM_ADRENO840_CHIP_ID;
++        lim.max_dwords_per_ib = 65536u;
++        lim.emit_ib1_preamble = false;
++        nm::pm4::SegmentedBatch sb{};
++        assert(nm::pm4::emit_command_batch(bytes.data(), bytes.size(), as_gen, lim, sb) == NM_EMIT_OK);
++        return sb.words;
++    };
++
++    // 1. Default (FORCE_REBIND_PSO on): second identical BIND_RENDER_PIPELINE re-emits
++    //    pipeline state (resets VFD_CNTL_0 to 0 + SP_UPDATE_CNTL()), the following
++    //    SET_VERTEX_BUFFERS restores VFD_CNTL_0 fetch_cnt=decode_cnt=attr_count=2 and
++    //    PC_VS_INPUT_CNTL instr_cnt=2, and both draws have their full FS UBO load.
++    {
++        auto words = run_batch(true, true);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++
++        bool saw_pre_upd = false;
++        uint32_t full_spu_between = 0u;
++        size_t full_spu_idx = SIZE_MAX;
++        std::vector<std::pair<size_t, uint32_t>> vfd0_between;
++        std::vector<std::pair<size_t, uint32_t>> pc_between;
++        size_t frag_before_d0 = 0u, frag_between = 0u;
++        for (const auto &e : ev) {
++            if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x10u) saw_pre_upd = true;
++            if (e.kind == EV_FRAG) {
++                if (e.idx < d0) frag_before_d0++;
++                else if (e.idx > d0 && e.idx < d1) frag_between++;
++            }
++            if (e.idx > d0 && e.idx < d1) {
++                if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) {
++                    full_spu_between++;
++                    if (full_spu_idx == SIZE_MAX) full_spu_idx = e.idx;
++                } else if (e.kind == EV_VFD0) {
++                    vfd0_between.push_back({e.idx, e.val});
++                } else if (e.kind == EV_PC) {
++                    pc_between.push_back({e.idx, e.val});
++                }
++            }
++        }
++        assert(!saw_pre_upd); // M9.5: default pre-upd is OFF
++        assert(full_spu_between == 1u); // second bind actually re-emitted
++        assert(vfd0_between.size() >= 2u);
++        // First VFD_CNTL_0 after the re-bind is the pipeline-state zero reset.
++        assert(vfd0_between.front().second == vfd0_zero);
++        // SET_VERTEX_BUFFERS re-emits VFD_CNTL_0 with fetch_cnt=attr_count=2, not stuck at 0.
++        assert(vfd0_between.back().second == vfd0_attr2);
++        assert(vfd0_between.front().first > full_spu_idx);
++        assert(vfd0_between.back().first > vfd0_between.front().first);
++        assert(!pc_between.empty());
++        assert(pc_between.back().second == pc_attr2);
++        assert(pc_between.back().first > vfd0_between.back().first);
++        assert(frag_before_d0 >= 1u && frag_between >= 1u);
++        // Both FS UBO VAs fully emitted: ubo0 before draw0, ubo1 between draw0 and draw1.
++        bool saw_ubo0 = false, saw_ubo1 = false;
++        const uint32_t ubo0_lo = static_cast<uint32_t>(ubo0_va);
++        const uint32_t ubo1_lo = static_cast<uint32_t>(ubo1_va);
++        for (size_t i = 0u; i < words.size(); ++i) {
++            if (words[i] == ubo0_lo && i < d0) saw_ubo0 = true;
++            if (words[i] == ubo1_lo && i > d0 && i < d1) saw_ubo1 = true;
++        }
++        assert(saw_ubo0 && saw_ubo1);
++    }
++
++    // 2. Simulate the old TNTCloud bug (pipeline re-bound without SET_VERTEX_BUFFERS):
++    //    VFD_CNTL_0 stays at 0, proving the ObjC needVertexBuffers || a8xxForceRebind
++    //    fix is required to restore vertex fetches.
++    {
++        auto words = run_batch(true, false);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        uint32_t last_vfd0_between = 0xFFFFFFFFu;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (e.kind == EV_VFD0 && d0 != SIZE_MAX && d1 == SIZE_MAX) {
++                last_vfd0_between = e.val;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(last_vfd0_between == vfd0_zero);
++    }
++
++    // 3. Rollback NATIVE_METAL_A8XX_FORCE_REBIND_PSO=0: second identical bind and
++    //    identical SET_VERTEX_BUFFERS are dedup-skipped; VFD_CNTL_0 stays at attr2;
++    //    FS UBO update still emitted.
++    {
++        set_env(kRebind, "0");
++        assert(!nm::pm4::a8xx_force_rebind_pso_enabled());
++        auto words = run_batch(true, true);
++        auto ev = scan_events(words);
++        size_t d0 = SIZE_MAX, d1 = SIZE_MAX;
++        uint32_t full_spu_between = 0u, vfd0_between = 0u, frag_between = 0u;
++        uint32_t last_vfd0_before_d1 = 0xFFFFFFFFu;
++        for (const auto &e : ev) {
++            if (e.kind == EV_DRAW) {
++                if (d0 == SIZE_MAX) d0 = e.idx;
++                else if (d1 == SIZE_MAX) d1 = e.idx;
++            } else if (d0 != SIZE_MAX && d1 == SIZE_MAX) {
++                if (e.kind == EV_SPU && (e.val & 0x1Fu) == 0x1Fu) full_spu_between++;
++                if (e.kind == EV_VFD0) { vfd0_between++; last_vfd0_before_d1 = e.val; }
++                if (e.kind == EV_FRAG) frag_between++;
++            }
++        }
++        assert(d0 != SIZE_MAX && d1 != SIZE_MAX);
++        assert(full_spu_between == 0u);
++        assert(vfd0_between == 0u);
++        assert(frag_between >= 1u);
++        uint32_t last_vfd0_all = 0u;
++        assert(::last_reg_value(words, vfd0_reg, &last_vfd0_all));
++        assert(last_vfd0_all == vfd0_attr2);
++        (void)last_vfd0_before_d1;
++        set_env(kRebind, nullptr);
++    }
++
++    std::printf("PASS: M9.5 A8XX FORCE_REBIND_PSO default ON + VFD_CNTL_0/vertex-buffer/FS-UBO restore after same-PSO rebind\n");
++}
++
+ int main(int argc, char **argv) {
+     test_standalone_scanout();
+     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
+@@ -21421,6 +21816,7 @@ int main(int argc, char **argv) {
+     test_m92_op42_op1_invalid_argument_regressions();
+     test_m93_a8xx_bufferless_pc_vs_input_cntl();
+     test_m94_a8xx_fs_state_multi_draw_sync();
++    test_m95_a8xx_force_rebind_default_restore_vb();
+     std::printf("PASS: pm4_a740_test (M7-A840-GMEM18MiB/M65-A8XX-YCbCr-BarrierQuirk/Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index e4113a1..ea646a3 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -189,12 +189,14 @@ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
+     nm_v2_apply_tmp_env_switch("/tmp/nm_force_sysmem", "NATIVE_METAL_FORCE_SYSMEM");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_iosurface_always_flush", "NATIVE_METAL_IOSURFACE_ALWAYS_FLUSH");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_iosurface_always_flush", "NATIVE_METAL_SYNC_SUBMIT");
+-    // OPD2511 M9.4: A8XX same-PSO multi-draw FS state sync diagnostic switches.
++    // OPD2511 M9.4/M9.5: A8XX same-PSO multi-draw FS state sync diagnostic switches.
++    // FORCE_REBIND_PSO defaults ON for Adreno 840; *_off is the emergency rollback file.
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_fs_state_pre_upd", "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD");
+     nm_v2_apply_tmp_env_switch_value("/tmp/nm_a8xx_fs_state_pre_upd_off", "NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", "0");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_draw_wfi", "NATIVE_METAL_A8XX_DRAW_WFI");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_bindless_wfi", "NATIVE_METAL_A8XX_BINDLESS_WFI");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_force_rebind_pso", "NATIVE_METAL_A8XX_FORCE_REBIND_PSO");
++    nm_v2_apply_tmp_env_switch_value("/tmp/nm_a8xx_force_rebind_pso_off", "NATIVE_METAL_A8XX_FORCE_REBIND_PSO", "0");
+ }
+ 
+ struct NMV2Lock {
+@@ -37292,8 +37294,14 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+     }
+     uint32_t blCount = 0u;
+ 
++    // OPD2511 M9.5: For same-PSO consecutive draws on A8XX, a dirty FS/VS buffer,
++    // direct UBO or bindless slot triggers a full pipeline re-bind (equivalent to the
++    // on-device T3 PSO bounce). Draw 0 / an already-dirty pipeline gets BIND_PIPELINE
++    // through _pipelineStateDirty anyway, so only force it after a prior draw when the
++    // pipeline itself did not change.
+     BOOL a8xxForceRebind = NO;
+     if (nm::pm4::a8xx_force_rebind_pso_enabled() &&
++        _hasDrawnInPass && !_pipelineStateDirty &&
+         nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)) == NM_ADRENO840_CHIP_ID &&
+         (_fsDirtyBufMask != 0u || _fsDirectUboDirtyBufMask != 0u || _fsBindlessDirty ||
+          _vsDirtyBufMask != 0u || _vsDirectUboDirtyBufMask != 0u || _vsBindlessDirty)) {
+@@ -37397,8 +37405,11 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+             bnd.flags |= NM_V2_DRAW_BUNDLE_FS_PREFETCH;
+             bnd.fs_prefetch = &_pipeline->_fsPrefetch;
+         }
+-        if (_depthBias != 0.0f || _depthSlopeScale != 0.0f || _depthClipClamp != 0u ||
+-            _passOpenGLModeEnabled || !_viewportTransformEnabled) {
++        // OPD2511 M9.5: emit_render_pipeline_state[_dynamic] overwrites GRAS_SU_CNTL
++        // and GRAS_CL_CNTL; with a8xxForceRebind or any pipeline state change, restore
++        // depth bias / clip / cull state when active.
++        if (_depthBias != 0.0f || _depthSlopeScale != 0.0f || _depthBiasClamp != 0.0f ||
++            _depthClipClamp != 0u || _passOpenGLModeEnabled || !_viewportTransformEnabled) {
+             needDepthBias = YES;
+         }
+     }
+@@ -38370,8 +38381,13 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+     }
+ 
+     BOOL preparedVertexBuffers = NO;
++    // OPD2511 M9.5: emit_render_pipeline_state[_dynamic] resets VFD_CNTL_0 to
++    // {fetch_cnt=0, decode_cnt=0}. When a8xxForceRebind re-emits the bound pipeline,
++    // re-emit SET_VERTEX_BUFFERS too; otherwise apps that bind vertex buffers once and
++    // issue multiple same-PSO draws with only FS state changes lose all geometry (TNTCloud).
+     const BOOL needVertexBuffers =
+-        (_vertexBuffersDirty || ((_vsDirtyVbSlotMask & _pipeline->_vertexBindingSlotMask) != 0u));
++        (_vertexBuffersDirty || a8xxForceRebind ||
++         ((_vsDirtyVbSlotMask & _pipeline->_vertexBindingSlotMask) != 0u));
+     if (needVertexBuffers && _pipeline->_vertexAttrCount > 0 && _pipeline->_vertexBindingCount > 0) {
+         for (uint32_t i = 0; i < _pipeline->_vertexBindingCount; ++i) {
+             const uint32_t slot = _pipeline->_vertexBindingSlotMap[i];
+@@ -38705,7 +38721,15 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+          _pipeline->_fsReflectedSlotMask[2] | _pipeline->_fsReflectedSlotMask[3]) == 0ULL &&
+         _pipeline->_fsInlineSamplerCount == 0u && _pipeline->_fsArgbufTpPtrCount == 0u &&
+         _pipeline->_fsFbFetchMask == 0u;
+-    if (!nm_v2_disable_multi_draw() && _hasDrawnInPass && !_ended && _slots && _cmdBuf && _cmdBuf->_batch && _pipeline &&
++    // OPD2511 M9.5: when A8XX FORCE_REBIND_PSO is active and FS/VS state is dirty (including
++    // a VS direct-UBO offset change normally handled by directOffset), bypass the multi_draw
++    // fast path so the regular draw flush emits BIND_RENDER_PIPELINE + full state reissue.
++    const BOOL a8xxMultiDrawSkip =
++        nm::pm4::a8xx_force_rebind_pso_enabled() &&
++        _cmdBuf != nil && nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)) == NM_ADRENO840_CHIP_ID &&
++        (_fsDirtyBufMask != 0u || _fsDirectUboDirtyBufMask != 0u || _fsBindlessDirty ||
++         _vsDirtyBufMask != 0u || _vsDirectUboDirtyBufMask != 0u || _vsBindlessDirty);
++    if (!nm_v2_disable_multi_draw() && !a8xxMultiDrawSkip && _hasDrawnInPass && !_ended && _slots && _cmdBuf && _cmdBuf->_batch && _pipeline &&
+         _pipeline->_vsRes.token_id != 0 && _pipeline->_fsRes.token_id != 0 &&
+         !_pipelineStateDirty && !_viewportScissorDirty && !_blendColorDirty &&
+         !_depthBiasDirty && !_depthStencilDirty &&
