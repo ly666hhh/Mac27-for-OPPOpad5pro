@@ -1,0 +1,51 @@
+name: Build OPD2511 PadOsk (On-Screen Keyboard)
+
+on:
+  push:
+    paths:
+      - 'tools/pad_osk/**'
+      - '.github/workflows/build-pad-osk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-pad-osk:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host tests (OskPolicy + TouchKeys)
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++17 -O1 -Wall -Wextra -Werror tools/pad_osk/tests/osk_policy.cpp -o "$RUNNER_TEMP/osk_policy_test"
+          "$RUNNER_TEMP/osk_policy_test"
+          xcrun clang++ -std=c++17 -O1 -Wall -Wextra -Werror tools/pad_osk/tests/touch_keys.cpp -o "$RUNNER_TEMP/touch_keys_test"
+          "$RUNNER_TEMP/touch_keys_test"
+      - name: Build and ad-hoc sign PadOsk arm64
+        run: |
+          set -euo pipefail
+          chmod +x tools/pad_osk/build_pad_osk.sh tools/pad_osk/install_pad_osk.sh tools/pad_osk/uninstall_pad_osk.sh
+          ./tools/pad_osk/build_pad_osk.sh "$RUNNER_TEMP/pad_osk_out"
+      - name: Verify codesign identifiers and entitlements
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/pad_osk_out"
+          echo "== pad-osk =="
+          codesign -dv --entitlements :- "$OUT/pad-osk" 2>&1
+          echo "== PadTouchKeyboard.app =="
+          codesign -dv --entitlements :- "$OUT/PadTouchKeyboard.app" 2>&1
+          agent="$(codesign -dv --entitlements :- "$OUT/pad-osk" 2>&1)"
+          app="$(codesign -dv --entitlements :- "$OUT/PadTouchKeyboard.app" 2>&1)"
+          grep -qF "Identifier=com.opd2511.osk" <<<"$agent"
+          grep -qF "com.apple.private.accessibility.visuals" <<<"$agent"
+          grep -qF "Identifier=com.opd2511.inputmethod.touchkeyboard" <<<"$app"
+          grep -qF "com.apple.developer.hid.virtual.device" <<<"$app"
+      - name: Verify OPD2511-PadOsk-arm64.zip
+        run: |
+          set -euo pipefail
+          ls -lh "$RUNNER_TEMP/OPD2511-PadOsk-arm64.zip"
+          unzip -l "$RUNNER_TEMP/OPD2511-PadOsk-arm64.zip"
+          unzip -t "$RUNNER_TEMP/OPD2511-PadOsk-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OPD2511-PadOsk-arm64
+          path: ${{ runner.temp }}/OPD2511-PadOsk-arm64.zip

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+<!-- pad-osk daemon: switches the system Accessibility Keyboard in the login window and on the lock screen. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.private.accessibility.visuals</key>
+  <true/>
+</dict>
+</plist>
