@@ -346,19 +346,23 @@ static int externalDisplayOnline(void)
 
 static kern_return_t writeIntProp(io_service_t target, const char *key, int value)
 {
-    if (!target) return kIOReturnNoDevice;
+    if (!target || !key) return kIOReturnNoDevice;
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
     CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &value);
-    const kern_return_t kr = n ? IORegistryEntrySetCFProperty(target, CFSTR(key), n) : kIOReturnNoMemory;
+    const kern_return_t kr = (k && n) ? IORegistryEntrySetCFProperty(target, k, n) : kIOReturnNoMemory;
     if (n) CFRelease(n);
+    if (k) CFRelease(k);
     return kr;
 }
 
 static kern_return_t writeU32Prop(io_service_t target, const char *key, uint32_t value)
 {
-    if (!target) return kIOReturnNoDevice;
+    if (!target || !key) return kIOReturnNoDevice;
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
     CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &value);
-    const kern_return_t kr = n ? IORegistryEntrySetCFProperty(target, CFSTR(key), n) : kIOReturnNoMemory;
+    const kern_return_t kr = (k && n) ? IORegistryEntrySetCFProperty(target, k, n) : kIOReturnNoMemory;
     if (n) CFRelease(n);
+    if (k) CFRelease(k);
     return kr;
 }
 
