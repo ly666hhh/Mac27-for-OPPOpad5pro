@@ -5,3 +5,6 @@
 # on every hunk, and the CI applies them straight from this tree.
 patches/** -text
 .github/workflows/** text eol=lf
+
+# Shell/plist sources copied from Windows checkout to macOS must keep LF line endings
+tools/pad_rotate/** text eol=lf

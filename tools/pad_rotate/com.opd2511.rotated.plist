@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+<!-- OPD2511 pad-rotated LaunchAgent (inspired by org.erhai.sm8750-rotated.plist, BSD-2-Clause-Patent). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.opd2511.rotated</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/libexec/pad-rotated</string>
+  </array>
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>LoginWindow</string>
+    <string>Aqua</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/var/log/pad-rotated.log</string>
+  <key>StandardErrorPath</key><string>/var/log/pad-rotated.err.log</string>
+</dict>
+</plist>

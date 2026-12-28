@@ -1,0 +1,97 @@
+OPD2511 PadRotate (tools/pad_rotate)
+===================================
+
+This directory ports the portable rotation / touch-rotation / stream policy and rotation agent from:
+
+  Project : yzddmr6/onepluspad-2pro-macos
+  Upstream: drivers/soc/sensors/Sm8750Sensors, Sm8750Rotate, drivers/common/include/TouchRotation.h
+  Pinned  : commit 4c19514fc7847b5dd0d81e6828c0347e28923fb3 (BSD-2-Clause-Patent)
+  License : BSD-2-Clause-Patent (SPDX-License-Identifier: BSD-2-Clause-Patent)
+  Copyright (c) 2026, Leo Zhang. All rights reserved. (retained on derived files)
+
+File mapping (BSD-2-Clause-Patent headers retained on every derived file):
+
+  Sm8750Rotate/AutoRotate.c                          -> tools/pad_rotate/AutoRotate.c (verbatim)
+  Sm8750Rotate/AutoRotate.h                          -> tools/pad_rotate/AutoRotate.h (verbatim)
+  Sm8750Rotate/AutoStream.c                          -> tools/pad_rotate/AutoStream.c (verbatim)
+  Sm8750Rotate/AutoStream.h                          -> tools/pad_rotate/AutoStream.h (verbatim)
+  Sm8750Sensors/SensorsPolicy.h / .c (rotation part) -> tools/pad_rotate/SensorsPolicy.h / .c (self-contained userland subset: PS_EDGE_*, ps_edge_name, ps_rotation_*)
+  drivers/common/include/TouchRotation.h             -> tools/pad_rotate/TouchRotation.h (verbatim; PAT_* macros unused by OPD2511, OPD2511 key is "touch-rotate")
+  Sm8750Rotate/tests/auto_host.c                     -> tools/pad_rotate/tests/auto_host.c (verbatim)
+  Sm8750Rotate/tests/stream_tests.h                  -> tools/pad_rotate/tests/stream_tests.h (verbatim)
+  Sm8750Sensors/tests/check.h                        -> tools/pad_rotate/tests/check.h (verbatim)
+  Sm8750Rotate/daemon/sm8750-rotated.m               -> tools/pad_rotate/pad-rotated.m
+  Sm8750Rotate/daemon/org.erhai.sm8750-rotated.plist -> tools/pad_rotate/com.opd2511.rotated.plist
+  Sm8750Rotate/daemon/install-sm8750-rotated.sh      -> tools/pad_rotate/install_pad_rotate.sh (OPD2511 paths/conventions, following pad_osk)
+  (new OPD2511 build script, uninstaller and workflow, following tools/pad_osk style):
+                                                      tools/pad_rotate/build_pad_rotate.sh, uninstall_pad_rotate.sh, .github/workflows/build-pad-rotate.yml
+
+OPD2511 modifications in pad-rotated.m:
+
+  - Reads IcelandSensors ("iceland-sensors-edge", "iceland-sensors-seq", "sns-level") instead of Sm8750Sensors.
+  - Replaces ErhaiKeyboard cover snap-to-0 logic with pause-on-lock semantics: magnetic keyboard present
+    (IOPMrootDomain "OPDPogoPower" bit 12 = lampOnline, same signal as tools/pad_osk/OskPolicy.h), an external
+    non-builtin display being online, or the user's Locked preference pauses automatic rotation at the
+    current angle (PAR_LOCK_IGNORE cover policy + par_lock); touch-rotate still follows CGDisplayRotation.
+  - Writes "touch-rotate" (0/90/180/270) to AppleARMBacklight (IcelandBacklight) or IcelandSensors from the
+    CGDisplayRotation-read-back angle only; touch latching happens in the kernel at touch-down.
+  - Maintains a 4 s accelerometer consumer lease on IcelandSensors ("iceland-sensors-rotate-lease") refreshed
+    every 2 s while running (released on SIGTERM / uninstall), so the 10 Hz accel stream only runs with a consumer.
+  - Adds OPD2511 bench CLI modes: --sns-level N, --touch-rotate DEG, --lease N and an OPD2511 --probe dump.
+  - Build script (Apple clang, -Wall -Wextra -Werror, arm64e) runs auto_host policy tests on the runner before
+    building and ad-hoc signs without private entitlements by default (optional PAD_ROTATE_ENTITLEMENTS hook).
+
+Upstream BSD-2-Clause-Patent license text (SPDX-License-Identifier: BSD-2-Clause-Patent):
+--------------------------------------------------------------------------------
+
+Copyright (c) 2026, Leo Zhang. All rights reserved.
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright holder
+and contributor hereby grants to those receiving rights under this license
+a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+(except for failure to satisfy the conditions of this license) patent
+license to make, have made, use, offer to sell, sell, import, and otherwise
+transfer this software, where such license applies only to those patent
+claims, already acquired or hereafter acquired, licensable by such copyright
+holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and
+    non-copyrightable additions of contributors, in source or binary form)
+    alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be necessarily infringed. The patent license
+    shall not apply to any other combinations which include the
+    Contribution.
+
+Except as expressly stated above, no rights or licenses from any copyright
+holder or contributor is granted under this license, whether expressly, by
+implication, estoppel or otherwise.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

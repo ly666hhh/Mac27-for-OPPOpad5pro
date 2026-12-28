@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+name: Build OPD2511 PadRotate (pad-rotated)
+
+on:
+  push:
+    paths:
+      - 'tools/pad_rotate/**'
+      - '.github/workflows/build-pad-rotate.yml'
+  workflow_dispatch:
+
+jobs:
+  build-pad-rotate:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host policy tests, build and ad-hoc sign pad-rotated (arm64)
+        run: |
+          chmod +x tools/pad_rotate/build_pad_rotate.sh tools/pad_rotate/install_pad_rotate.sh tools/pad_rotate/uninstall_pad_rotate.sh
+          ./tools/pad_rotate/build_pad_rotate.sh "$RUNNER_TEMP/pad_rotate_out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OPD2511-PadRotate-arm64
+          path: ${{ runner.temp }}/pad_rotate_out
+          if-no-files-found: error
