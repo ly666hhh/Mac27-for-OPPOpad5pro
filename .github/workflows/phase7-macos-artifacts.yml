@@ -63,123 +63,31 @@ jobs:
           git -C ws/UniXNU-iceland checkout 4600ec2 || true
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
-      - name: Pin NativeMetal 7b8620c baseline and apply rebased Adreno 840 M6 patch
+      - name: Pin NativeMetal 19d7e70 baseline and apply rebased Adreno 840 M22b patches
         run: |
-          PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0016-a840-on-7b8620c.patch"
           NM="ws/UniXNU/drivers/NativeMetal"
-          # Pure-text guard: a binary/firmware diff must never be applied in CI or published.
-          if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          # Pin the NativeMetal tree to the exact upstream 7b8620c baseline.
-          if [ "$(git -C "$NM" rev-parse HEAD)" != "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911" ]; then
-            git -C "$NM" fetch --depth 1 origin 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911 || git -C "$NM" fetch --depth 100 origin
-            git -C "$NM" checkout --detach 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
+          # Pure-text + pure-LF guard: binary or CRLF diffs must never be applied in CI or published.
+          for P in 0029-a840-m22b-on-19d7e70.patch 0030-a840-m22b-smooth-opts.patch; do
+            PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
+            if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
+              echo "ERROR: binary patch forbidden under patches/native-metal: $P"; exit 1
+            fi
+            if LC_ALL=C grep -q "$(printf '\r')" "$PATCH"; then
+              echo "ERROR: $P must be pure LF"; exit 1
+            fi
+          done
+          # Pin the NativeMetal tree to the exact upstream 19d7e70 baseline.
+          if [ "$(git -C "$NM" rev-parse HEAD)" != "19d7e705ad716b3659908a7bc2eb7536de0b65e0" ]; then
+            git -C "$NM" fetch --depth 1 origin 19d7e705ad716b3659908a7bc2eb7536de0b65e0 || git -C "$NM" fetch --depth 100 origin
+            git -C "$NM" checkout --detach 19d7e705ad716b3659908a7bc2eb7536de0b65e0
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
-          git -C "$NM" apply --check "$PATCH"
-          git -C "$NM" apply "$PATCH"
-          PATCH17="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0017-a840-enable-ubwc.patch"
-          if grep -q "GIT binary patch" "$PATCH17" || grep -q "^Binary files " "$PATCH17"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH17"
-          git -C "$NM" apply "$PATCH17"
-          PATCH18="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0018-a840-gmem-a8xx-regs.patch"
-          if grep -q "GIT binary patch" "$PATCH18" || grep -q "^Binary files " "$PATCH18"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH18"
-          git -C "$NM" apply "$PATCH18"
-          PATCH19="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0019-a840-m6.3-a8xx-mip-null-sampler-descriptors.patch"
-          if grep -q "GIT binary patch" "$PATCH19" || grep -q "^Binary files " "$PATCH19"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH19"
-          git -C "$NM" apply "$PATCH19"
-          PATCH20="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0020-a840-ubwc6-fixes.patch"
-          if grep -q "GIT binary patch" "$PATCH20" || grep -q "^Binary files " "$PATCH20"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH20"; then
-            echo "ERROR: 0020-a840-ubwc6-fixes.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH20"
-          git -C "$NM" apply "$PATCH20"
-          PATCH21="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0021-a840-m6.5-ycbcr-drag-webkit.patch"
-          if grep -q "GIT binary patch" "$PATCH21" || grep -q "^Binary files " "$PATCH21"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH21"; then
-            echo "ERROR: 0021-a840-m6.5-ycbcr-drag-webkit.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH21"
-          git -C "$NM" apply "$PATCH21"
-          PATCH22="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0022-a840-m7-enable-gmem-18mib.patch"
-          if grep -q "GIT binary patch" "$PATCH22" || grep -q "^Binary files " "$PATCH22"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH22"; then
-            echo "ERROR: 0022-a840-m7-enable-gmem-18mib.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH22"
-          git -C "$NM" apply "$PATCH22"
-          PATCH23="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0023-a840-m9-1bpp-glyph-mask-fixes.patch"
-          if grep -q "GIT binary patch" "$PATCH23" || grep -q "^Binary files " "$PATCH23"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH23"; then
-            echo "ERROR: 0023-a840-m9-1bpp-glyph-mask-fixes.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH23"
-          git -C "$NM" apply "$PATCH23"
-          PATCH24="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0024-a840-m9.1-wave64-sideband-cache.patch"
-          if grep -q "GIT binary patch" "$PATCH24" || grep -q "^Binary files " "$PATCH24"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH24"; then
-            echo "ERROR: 0024-a840-m9.1-wave64-sideband-cache.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH24"
-          git -C "$NM" apply "$PATCH24"
-          PATCH25="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0025-a840-m9.2-op42-validation-dfdy.patch"
-          if grep -q "GIT binary patch" "$PATCH25" || grep -q "^Binary files " "$PATCH25"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH25"; then
-            echo "ERROR: 0025-a840-m9.2-op42-validation-dfdy.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH25"
-          git -C "$NM" apply "$PATCH25"
-          PATCH26="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0026-a840-m9.3-bufferless-pc-vs-input-cntl.patch"
-          if grep -q "GIT binary patch" "$PATCH26" || grep -q "^Binary files " "$PATCH26"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH26"; then
-            echo "ERROR: 0026-a840-m9.3-bufferless-pc-vs-input-cntl.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH26"
-          git -C "$NM" apply "$PATCH26"
-          PATCH27="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0027-a840-m9.4-fs-state-multi-draw-sync.patch"
-          if grep -q "GIT binary patch" "$PATCH27" || grep -q "^Binary files " "$PATCH27"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH27"; then
-            echo "ERROR: 0027-a840-m9.4-fs-state-multi-draw-sync.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH27"
-          git -C "$NM" apply "$PATCH27"
-          PATCH28="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/0028-a840-m9.5-rebind-pso-default-restore-vb.patch"
-          if grep -q "GIT binary patch" "$PATCH28" || grep -q "^Binary files " "$PATCH28"; then
-            echo "ERROR: binary patch forbidden under patches/native-metal"; exit 1
-          fi
-          if LC_ALL=C grep -q "$(printf '\r')" "$PATCH28"; then
-            echo "ERROR: 0028-a840-m9.5-rebind-pso-default-restore-vb.patch must be pure LF"; exit 1
-          fi
-          git -C "$NM" apply --check "$PATCH28"
-          git -C "$NM" apply "$PATCH28"
+          for P in 0029-a840-m22b-on-19d7e70.patch 0030-a840-m22b-smooth-opts.patch; do
+            PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
+            git -C "$NM" apply --check "$PATCH"
+            git -C "$NM" apply "$PATCH"
+          done
           git -C "$NM" diff --stat
-
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
           K3="$GITHUB_WORKSPACE/opd2511-repo/patches/kernel/0003-a840-fb-gop-vsync-observability.patch"

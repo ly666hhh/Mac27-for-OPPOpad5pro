@@ -1,0 +1,751 @@
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index b72a5218c0c5564023915f8b3b48cf7fb9e5935d..53776cdc1738e45cd4194e307077e4937c1ffaea 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -623,7 +623,8 @@ const char *nm_air_compiler_revision(void) {
+         // v123: bump past both upstream PR#137 (v122) and local v536 (v122) so unified upstream
+         // + Mesa ir3 passes (dedup-preamble, fuse-reduce, opt-hoist-simplify-imul) never collide
+         // with pre-merge disk caches.
+-        std::string tag = "air-to-nir-v123-tpcap" + std::to_string(fstpcap) +
++        // v124: M22b B2 fragment blur sampling-loop partial unroll 4x changes IR3 codegen.
++        std::string tag = "air-to-nir-v124-tpcap" + std::to_string(fstpcap) +
+                           "-w128r" + std::to_string(w128_cap) + "mw" + std::to_string(w128_minw) +
+                           "w4i" + std::to_string(w128_w4i);
+         if (env_off("NM_IR3_DEDUP_PREAMBLE")) tag += "-nodeduppre";
+diff --git a/cpp/air-to-nir/src/ir3_pipeline.cpp b/cpp/air-to-nir/src/ir3_pipeline.cpp
+index bcc5f57cb812505f8dc19d14e89172ebc0a6ed45..704a4895c08be0c075e718e1a7fea9a250d94deb 100644
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -3803,14 +3803,26 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+         const char *e = std::getenv("NM_AIR_UNROLL4_RO_TEX");
+         return !e || !e[0] || e[0] != '0';
+     }();
+-    if ((!s_enable_all && !s_enable_ro && !s_enable_ro_noif) || !nir ||
+-        nir->info.stage != MESA_SHADER_COMPUTE) {
++    // M22b B2: fragment-shader large-radius blur sampling loops fall in Mesa's full-unroll
++    // dead zone (e.g. 65 taps) and execute one texture fetch per iteration with a texture
++    // sync right after it. Partial-unroll 4x batches four `sam` fetches per loop iteration
++    // (one shared `(sy)` wait) with bounded code size. Scope is strictly limited to pure
++    // read-only (`ro_only`, max_inner_ifs=0) fragment texture-sampling loops with a 32-bit
++    // integer IV advancing by 1 and a loop-invariant upper bound; caller's pre_lsr_unroll_nir
++    // guard rolls back any spill/occupancy regression. NM_AIR_FS_BLUR_UNROLL4=0 disables.
++    static const bool s_fs_blur_unroll = []() {
++        const char *e = std::getenv("NM_AIR_FS_BLUR_UNROLL4");
++        return !e || !e[0] || e[0] != '0';
++    }();
++    const bool is_fs_blur = s_fs_blur_unroll && nir && nir->info.stage == MESA_SHADER_FRAGMENT;
++    if (!nir || (!s_enable_all && !s_enable_ro && !s_enable_ro_noif && !is_fs_blur) ||
++        (nir->info.stage != MESA_SHADER_COMPUTE && !is_fs_blur)) {
+         return false;
+     }
+-    const bool ro_only = !s_enable_all;
+-    const unsigned max_inner_ifs = s_enable_all ? 8u : (s_enable_ro ? s_max_inner_ifs : 0u);
+-    const bool gate_ro_noif = (ro_only && !s_enable_ro && !s_allow_strided);
+-    const unsigned max_loads = s_enable_all ? 32u : (gate_ro_noif ? std::max(s_contig_max_loads, s_allow_ro_tex ? 3u : 2u) : 2u);
++    const bool ro_only = is_fs_blur || !s_enable_all;
++    const unsigned max_inner_ifs = is_fs_blur ? 0u : (s_enable_all ? 8u : (s_enable_ro ? s_max_inner_ifs : 0u));
++    const bool gate_ro_noif = !is_fs_blur && (ro_only && !s_enable_ro && !s_allow_strided);
++    const unsigned max_loads = is_fs_blur ? 4u : (s_enable_all ? 32u : (gate_ro_noif ? std::max(s_contig_max_loads, s_allow_ro_tex ? 3u : 2u) : 2u));
+ 
+     auto loop_eligible_for_ro_noif_unroll = [&](nir_loop *loop, nir_phi_instr *iv_phi) -> bool {
+         nir_block *header_blk = nir_loop_first_block(loop);
+@@ -3943,6 +3955,24 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+         bool dom_dirty = false;
+ 
+         for (nir_loop *loop : loops) {
++            if (is_fs_blur) {
++                bool has_tex_fetch = false;
++                std::function<void(struct exec_list *)> scan_tex = [&](struct exec_list *lst) {
++                    foreach_list_typed (nir_cf_node, node, node, lst) {
++                        if (node->type == nir_cf_node_if) {
++                            nir_if *nif = nir_cf_node_as_if(node);
++                            scan_tex(&nif->then_list);
++                            scan_tex(&nif->else_list);
++                        } else if (node->type == nir_cf_node_block) {
++                            nir_foreach_instr (ins, nir_cf_node_as_block(node)) {
++                                if (ins->type == nir_instr_type_tex) has_tex_fetch = true;
++                            }
++                        }
++                    }
++                };
++                scan_tex(&loop->body);
++                if (!has_tex_fetch) continue;
++            }
+             if (dom_dirty) {
+                 (void)nir_progress(true, impl, nir_metadata_none);
+                 nir_metadata_require(impl, nir_metadata_dominance);
+@@ -3985,7 +4015,20 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+             const bool break_when_true = (break_in_then != has_inot);
+             nir_def *lhs = cmp_alu->src[0].src.ssa;
+             nir_def *rhs = cmp_alu->src[1].src.ssa;
+-            if (!def_strictly_dominates_block(rhs, pre_blk)) continue;
++            auto dom_pre_end = [pre_blk](nir_def *d) -> bool {
++                if (def_strictly_dominates_block(d, pre_blk)) return true;
++                nir_instr *di = nir_def_instr(d);
++                return di && di->block == pre_blk;
++            };
++            bool bound_on_lhs = false;
++            const bool rhs_dom = is_fs_blur ? dom_pre_end(rhs) : def_strictly_dominates_block(rhs, pre_blk);
++            if (!rhs_dom) {
++                if (is_fs_blur && dom_pre_end(lhs)) {
++                    bound_on_lhs = true;
++                } else {
++                    continue;
++                }
++            }
+ 
+             nir_phi_instr *matched_phi = nullptr;
+             nir_def *init_def = nullptr;
+@@ -4014,17 +4057,18 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+                 uint32_t sv = nir_instr_as_load_const(nir_def_instr(sdef))->value[0].u32;
+                 if (sv == 0 || sv > 1024 || (sv & (sv - 1u)) != 0u) continue;
+ 
++                nir_def *iv_cmp_def = bound_on_lhs ? rhs : lhs;
+                 bool is_pre_inc = false;
+                 if (bottom_tested) {
+-                    if (lhs == back_src->src.ssa) {
++                    if (iv_cmp_def == back_src->src.ssa) {
+                         is_pre_inc = false;
+-                    } else if (lhs == &phi->def) {
++                    } else if (iv_cmp_def == &phi->def) {
+                         is_pre_inc = true;
+                     } else {
+                         continue;
+                     }
+                 } else {
+-                    if (lhs != &phi->def) continue;
++                    if (iv_cmp_def != &phi->def) continue;
+                 }
+ 
+                 matched_phi = phi;
+@@ -4087,7 +4131,29 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+                 return nir_u2u32(&b, nir_ushr_imm(&b, num64, step_shift));
+             };
+             nir_def *trips = nullptr;
+-            if (bottom_tested && !cmp_pre_inc) {
++            if (bound_on_lhs) {
++                // `bound < iv` (ilt/ult with src0 = loop-invariant bound, src1 = IV expression)
++                // with break on true (loop continues while iv <= bound).
++                // - bottom-tested (!cmp_pre_inc): body executes once before test, last executed
++                //   iv is `bound` (iv_next = bound + 1 first exceeds bound), so trip count is
++                //   max(1, bound - init + 1).
++                // - top-tested (iv == phi): break check precedes body, so trip count is
++                //   (init <= bound) ? (bound - init + 1) : 0.
++                if (!break_when_true || step_val != 1u ||
++                    (cmp_op != nir_op_ilt && cmp_op != nir_op_ult) ||
++                    (bottom_tested && cmp_pre_inc)) {
++                    continue;
++                }
++                if (bottom_tested) {
++                    nir_def *more = (cmp_op == nir_op_ult) ? nir_ult(&b, init_def, lhs) : nir_ilt(&b, init_def, lhs);
++                    nir_def *n_iters = nir_iadd_imm(&b, nir_isub(&b, lhs, init_def), 1);
++                    trips = nir_bcsel(&b, more, n_iters, nir_imm_int(&b, 1));
++                } else {
++                    nir_def *ok = (cmp_op == nir_op_ult) ? nir_uge(&b, lhs, init_def) : nir_ige(&b, lhs, init_def);
++                    nir_def *n_iters = nir_iadd_imm(&b, nir_isub(&b, lhs, init_def), 1);
++                    trips = nir_bcsel(&b, ok, n_iters, nir_imm_int(&b, 0));
++                }
++            } else if (bottom_tested && !cmp_pre_inc) {
+                 if ((cmp_op == nir_op_ult && !break_when_true) ||
+                     (cmp_op == nir_op_uge && break_when_true)) {
+                     nir_def *more = nir_ult(&b, init_def, rhs);
+@@ -4175,6 +4241,11 @@ bool opt_partial_unroll_4x(nir_shader *nir) {
+             nir_store_reg(&b, rem_quads, q_reg);
+             nir_if *qguard = nir_push_if(&b, nir_ine_imm(&b, rem_quads, 0));
+             nir_loop *fast_loop = nir_push_loop(&b);
++            if (is_fs_blur) {
++                // Keep the 4x loop rolled (prevent constant-trip re-unrolling from turning
++                // partial unroll into a full unroll with higher icache/register pressure).
++                fast_loop->control = nir_loop_control_dont_unroll;
++            }
+             for (int k = 0; k < static_cast<int>(unroll_k); ++k) {
+                 struct hash_table *remap = _mesa_pointer_hash_table_create(nullptr);
+                 nir_cf_list_clone_and_reinsert(&lp_header, &fast_loop->cf_node,
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_m22b_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_m22b_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..652bf0920bd6502bf4bbe04feef0a66084d03171
+--- /dev/null
++++ b/cpp/pm4-a740/tests/pm4_a8xx_m22b_test.cpp
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// M22b B3 PM4 regression tests (pure LF, standalone file — does not touch CRLF pm4_a8xx_test.cpp).
++//
++// Verifies that alpha blending with no discard / no frag_depth export / no alpha-to-coverage
++// retains Early-Z depth rejection (A6XX_EARLY_Z and LRZ enable=1 with lrz_write=0 when
++// depth_write is off), whereas frag_depth (force_late_z) forces A6XX_LATE_Z + LRZ disabled,
++// and discard (FS_HAS_KILL) disables lrz_write and upgrades depth plane to EARLY_Z_LATE_Z
++// (Mesa tu6_build_depth_plane_z_mode semantics).
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <vector>
++
++#include "pm4_a740/ib_writer.hpp"
++#include "pm4_a740/descriptors_a740.h"
++#include "pm4_a740/mesa_a740_regs.hpp"
++#include "native_metal/command_batch.h"
++
++using namespace nm::pm4;
++
++namespace {
++
++// Extract the last PKT4 single-register write value for `reg` in the emitted words.
++bool find_last_reg(const std::vector<uint32_t> &words, uint32_t reg, uint32_t &out_val) {
++    bool found = false;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t h = words[i];
++        const uint32_t ty = h >> 28u;
++        if (ty == 4u) {
++            const uint32_t base = (h >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = h & 0x7Fu;
++            for (uint32_t k = 0; k < cnt && i + 1u + k < words.size(); ++k) {
++                if (base + k == reg) { out_val = words[i + 1u + k]; found = true; }
++            }
++            i += 1u + cnt;
++        } else if (ty == 7u) {
++            i += 1u + (h & 0x7FFFu);
++        } else {
++            ++i;
++        }
++    }
++    return found;
++}
++
++std::vector<uint32_t> emit_lrz_draw_words(uint32_t chip_id, const NmSysmemLrzState &in_lrz,
++                                         const NmDepthStencilPayload &ds) {
++    IbLimits lim{};
++    lim.chip_id = chip_id;
++    lim.max_dwords_per_ib = 32768;
++    lim.max_bo_refs_per_ib = 256;
++    lim.max_relocs_per_ib = 256;
++    lim.max_segments = 8;
++    lim.emit_ib1_preamble = true;
++    IbWriter writer(lim);
++    const NmEmitStatus bst = writer.ensure_budget(8192, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
++    assert(bst == NM_EMIT_OK);
++
++    NmSysmemLrzState lrz = in_lrz;
++    const NmEmitStatus st = emit_sysmem_lrz_update_for_draw(writer, lrz, ds, true);
++    assert(st == NM_EMIT_OK);
++
++    SegmentedBatch seg{};
++    const NmEmitStatus fst = writer.finish(seg);
++    assert(fst == NM_EMIT_OK);
++    return seg.words;
++}
++
++void run_b3_scenarios(uint32_t chip_id, bool is_a8xx, const char *chip_label) {
++    // Reference bit masks for GRAS_LRZ_CNTL fields (derived directly from packer macros).
++    const uint32_t lrz_reg = NM_PM4_PACK_A7_A8(is_a8xx, GRAS_LRZ_CNTL, .enable = true).reg;
++    const uint32_t lrz_en_bit = NM_PM4_PACK_A7_A8(is_a8xx, GRAS_LRZ_CNTL, .enable = true).value;
++    const uint32_t lrz_wr_bit = NM_PM4_PACK_A7_A8(is_a8xx, GRAS_LRZ_CNTL, .enable = true, .lrz_write = true).value ^ lrz_en_bit;
++    const uint32_t su_z_reg = NM_PM4_PACK_A7_A8(is_a8xx, GRAS_SU_DEPTH_PLANE_CNTL, .z_mode = A6XX_EARLY_Z).reg;
++    const uint32_t rb_z_reg = A6XX_RB_DEPTH_PLANE_CNTL(.z_mode = A6XX_EARLY_Z).reg;
++    auto rb_zm = [](enum a6xx_ztest_mode z) { return A6XX_RB_DEPTH_PLANE_CNTL(.z_mode = z).value; };
++    auto su_zm = [&](enum a6xx_ztest_mode z) { return NM_PM4_PACK_A7_A8(is_a8xx, GRAS_SU_DEPTH_PLANE_CNTL, .z_mode = z).value; };
++    const uint32_t zm_mask_rb = (rb_zm(A6XX_LATE_Z) ^ rb_zm(A6XX_EARLY_Z)) | (rb_zm(A6XX_EARLY_Z_LATE_Z) ^ rb_zm(A6XX_EARLY_Z));
++    const uint32_t zm_mask_su = (su_zm(A6XX_LATE_Z) ^ su_zm(A6XX_EARLY_Z)) | (su_zm(A6XX_EARLY_Z_LATE_Z) ^ su_zm(A6XX_EARLY_Z));
++
++    auto base_lrz = [](bool pipe_kill, bool force_late_z, bool blend_partial) {
++        NmSysmemLrzState l{};
++        l.active = true;
++        l.valid = true;
++        l.dirty = true;
++        l.zmode_dirty = true;
++        l.pipe_force_late_z = force_late_z;
++        l.pipe_fs_kill_fragments = pipe_kill;
++        l.pipe_alpha_to_coverage = false;
++        l.pipe_sample_shading = false;
++        l.pipe_blend_reads_or_partial = blend_partial;
++        l.pipe_all_color_writes_skipped = false;
++        l.has_depth_plane = true;
++        l.ds_is_s8_only = false;
++        l.last_regs_valid = false;      // force emission
++        l.last_z_mode_valid = true;
++        l.last_z_mode = 0xFFu;          // force z_mode emission
++        return l;
++    };
++
++    NmDepthStencilPayload ds{};
++    ds.depth_test_enable = 1u;
++    ds.depth_compare_func = NM_COMPARE_LESS;
++
++    // 1. POSITIVE: alpha blend ON, no discard, no frag_depth, depth_write = 0 (read-only transparent blend).
++    {
++        ds.depth_write_enable = 0u;
++        auto words = emit_lrz_draw_words(chip_id, base_lrz(false, false, true), ds);
++        uint32_t suz = 0, rbz = 0, cntl = 0;
++        assert(find_last_reg(words, su_z_reg, suz));
++        assert(find_last_reg(words, rb_z_reg, rbz));
++        assert(find_last_reg(words, lrz_reg, cntl));
++        assert((suz & zm_mask_su) == (su_zm(A6XX_EARLY_Z) & zm_mask_su));
++        assert((rbz & zm_mask_rb) == (rb_zm(A6XX_EARLY_Z) & zm_mask_rb));
++        assert((cntl & lrz_en_bit) == lrz_en_bit); // LRZ rejection stays ENABLED
++        assert((cntl & lrz_wr_bit) == 0u);          // no depth write -> no LRZ write
++    }
++
++    // 2. POSITIVE: alpha blend ON, no discard, depth_write = 1 (opaque-depth transparent pass).
++    {
++        ds.depth_write_enable = 1u;
++        for (bool gmem_binning : {false, true}) {
++            NmSysmemLrzState l = base_lrz(false, false, true);
++            l.is_gmem_binning = gmem_binning;
++            auto words = emit_lrz_draw_words(chip_id, l, ds);
++            uint32_t suz = 0, cntl = 0;
++            assert(find_last_reg(words, su_z_reg, suz));
++            assert(find_last_reg(words, lrz_reg, cntl));
++            assert((suz & zm_mask_su) == (su_zm(A6XX_EARLY_Z) & zm_mask_su));
++            assert((cntl & lrz_en_bit) == lrz_en_bit); // LRZ stays enabled for blended draws
++        }
++        ds.depth_write_enable = 0u;
++    }
++
++    // 3. NEGATIVE/CONTROL: blend + frag_depth export (force_late_z) -> A6XX_LATE_Z and LRZ disabled.
++    {
++        ds.depth_write_enable = 1u;
++        auto words = emit_lrz_draw_words(chip_id, base_lrz(false, true, true), ds);
++        uint32_t suz = 0, rbz = 0, cntl = 0;
++        assert(find_last_reg(words, su_z_reg, suz));
++        assert(find_last_reg(words, rb_z_reg, rbz));
++        assert(find_last_reg(words, lrz_reg, cntl));
++        assert((suz & zm_mask_su) == (su_zm(A6XX_LATE_Z) & zm_mask_su));
++        assert((rbz & zm_mask_rb) == (rb_zm(A6XX_LATE_Z) & zm_mask_rb));
++        assert((cntl & lrz_en_bit) == 0u);
++    }
++
++    // 4. CONTROL: blend + discard (FS_HAS_KILL) -> lrz_write disabled, EARLY_Z_LATE_Z upgrade.
++    {
++        ds.depth_write_enable = 1u;
++        auto words = emit_lrz_draw_words(chip_id, base_lrz(true, false, true), ds);
++        uint32_t suz = 0, cntl = 0;
++        assert(find_last_reg(words, su_z_reg, suz));
++        assert(find_last_reg(words, lrz_reg, cntl));
++        assert((cntl & lrz_wr_bit) == 0u);
++        assert((suz & zm_mask_su) == (su_zm(A6XX_EARLY_Z_LATE_Z) & zm_mask_su));
++        assert((suz & zm_mask_su) != (su_zm(A6XX_EARLY_Z) & zm_mask_su));
++    }
++
++    std::printf("PASS: B3 Early-Z/LRZ blend guards on %s (Early-Z kept for blend no-kill; Late-Z on frag_depth; no LRZ write on discard)\n", chip_label);
++}
++
++} // namespace
++
++int main() {
++    run_b3_scenarios(NM_ADRENO840_CHIP_ID, true, "A840 (0x44050a31)");
++    run_b3_scenarios(NM_ADRENO740_CHIP_ID, false, "A740 (0x43050a01)");
++    std::printf("PASS: pm4_a8xx_m22b_test (B3 Early-Z/LRZ blend assertions all passed)\n");
++    return 0;
++}
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index e087e2e6a7625802cfbbadb05b71743386640a0f..4797f47f16d0a9a3f41001d4624b05d164a2fe2d 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -728,6 +728,56 @@ fn can_merge_barrier_stages(prev_src: u64, prev_dst: u64, new_src: u64, new_dst:
+     true
+ }
+ 
++// M22b B1: shared 256-slot + HashMap dedup body for hazard hoisting (factored out of the
++// closure unchanged so unit tests exercise the exact production logic, including 256-slot
++// collisions and u16::MAX index high-water bounds).
++#[inline]
++fn hoist_add_dedup(
++    tok: NmResourceToken,
++    stg: u32,
++    acc: u32,
++    last_hoist: &mut ((u64, u32, u16, u16), usize),
++    hoist_first: &mut [u16; 256],
++    hoist_targets: &mut Vec<(NmResourceToken, u32, u32)>,
++    hoist_seen: &mut crate::FxHashMap<(u64, u32, u16, u16), usize>,
++) {
++    let r_stg = if (acc & (ACCESS_READ | ACCESS_EXEC)) != 0 { stg } else { 0 };
++    let w_stg = if (acc & ACCESS_WRITE) != 0 { stg } else { 0 };
++    if r_stg == 0 && w_stg == 0 {
++        return;
++    }
++    let key = (tok.id, tok.generation, tok.kind, tok.flags);
++    if key.0 != 0 && last_hoist.0 == key {
++        let entry = &mut hoist_targets[last_hoist.1];
++        entry.1 |= r_stg;
++        entry.2 |= w_stg;
++        return;
++    }
++    let slot = &mut hoist_first[(tok.id & 255) as usize];
++    let next = hoist_targets.len();
++    let idx = if *slot == u16::MAX && next < u16::MAX as usize {
++        *slot = next as u16;
++        hoist_targets.push((tok, r_stg, w_stg));
++        next
++    } else if *slot != u16::MAX && hoist_targets[*slot as usize].0 == tok {
++        let i = *slot as usize;
++        let entry = &mut hoist_targets[i];
++        entry.1 |= r_stg;
++        entry.2 |= w_stg;
++        i
++    } else if let Some(&i) = hoist_seen.get(&key) {
++        let entry = &mut hoist_targets[i];
++        entry.1 |= r_stg;
++        entry.2 |= w_stg;
++        i
++    } else {
++        hoist_seen.insert(key, next);
++        hoist_targets.push((tok, r_stg, w_stg));
++        next
++    };
++    *last_hoist = (key, idx);
++}
++
+ impl CommandPlan {
+     pub fn new(batch_id: u64, backend_kind: BackendKind, feature_bits: u64, batch_flags: u32) -> Self {
+         Self {
+@@ -5187,31 +5237,19 @@ impl CommandPlan {
+                             }
+                             hoist_targets.clear();
+                             let mut last_hoist: ((u64, u32, u16, u16), usize) = ((0, 0, 0, 0), 0);
++                            // O(1) first-slot table (adapted from UniXNU-baldur pass-index):
++                            // avoids HashMap probing for the first 256 distinct tokens in a pass.
++                            let mut hoist_first = [u16::MAX; 256];
+                             let mut add_hoist = |tok: NmResourceToken, stg: u32, acc: u32| {
+-                                let r_stg = if (acc & (ACCESS_READ | ACCESS_EXEC)) != 0 { stg } else { 0 };
+-                                let w_stg = if (acc & ACCESS_WRITE) != 0 { stg } else { 0 };
+-                                if r_stg == 0 && w_stg == 0 {
+-                                    return;
+-                                }
+-                                let key = (tok.id, tok.generation, tok.kind, tok.flags);
+-                                if key.0 != 0 && last_hoist.0 == key {
+-                                    let entry = &mut hoist_targets[last_hoist.1];
+-                                    entry.1 |= r_stg;
+-                                    entry.2 |= w_stg;
+-                                    return;
+-                                }
+-                                let idx = if let Some(&i) = hoist_seen.get(&key) {
+-                                    let entry = &mut hoist_targets[i];
+-                                    entry.1 |= r_stg;
+-                                    entry.2 |= w_stg;
+-                                    i
+-                                } else {
+-                                    let i = hoist_targets.len();
+-                                    hoist_seen.insert(key, i);
+-                                    hoist_targets.push((tok, r_stg, w_stg));
+-                                    i
+-                                };
+-                                last_hoist = (key, idx);
++                                hoist_add_dedup(
++                                    tok,
++                                    stg,
++                                    acc,
++                                    &mut last_hoist,
++                                    &mut hoist_first,
++                                    hoist_targets,
++                                    hoist_seen,
++                                );
+                             };
+                             if ds_read_only_for_hazards {
+                                 if let Some(ds) = &rp.depth_stencil_attachment {
+@@ -13384,3 +13422,130 @@ mod occlusion_query_tests {
+         assert_eq!(f3.ubwc_flags_initialized, vec![t_odd.id]);
+     }
+ }
++
++
++#[cfg(test)]
++mod m22b_b1_hoist_tests {
++    use super::*;
++
++    fn model_add(
++        tok: NmResourceToken,
++        stg: u32,
++        acc: u32,
++        seen: &mut crate::FxHashMap<(u64, u32, u16, u16), usize>,
++        targets: &mut Vec<(NmResourceToken, u32, u32)>,
++    ) {
++        let r_stg = if (acc & (ACCESS_READ | ACCESS_EXEC)) != 0 { stg } else { 0 };
++        let w_stg = if (acc & ACCESS_WRITE) != 0 { stg } else { 0 };
++        if r_stg == 0 && w_stg == 0 {
++            return;
++        }
++        let key = (tok.id, tok.generation, tok.kind, tok.flags);
++        if let Some(&i) = seen.get(&key) {
++            targets[i].1 |= r_stg;
++            targets[i].2 |= w_stg;
++        } else {
++            seen.insert(key, targets.len());
++            targets.push((tok, r_stg, w_stg));
++        }
++    }
++
++    #[test]
++    fn b1_hoist_256_slot_collisions_match_pure_hashmap_model() {
++        let mut last_hoist = ((0u64, 0u32, 0u16, 0u16), 0usize);
++        let mut first = [u16::MAX; 256];
++        let mut targets: Vec<(NmResourceToken, u32, u32)> = Vec::new();
++        let mut seen = crate::FxHashMap::default();
++
++        let mut ref_targets: Vec<(NmResourceToken, u32, u32)> = Vec::new();
++        let mut ref_seen = crate::FxHashMap::default();
++
++        let stages = [
++            ACCESS_READ,
++            ACCESS_WRITE,
++            ACCESS_READ | ACCESS_WRITE,
++            ACCESS_EXEC,
++            ACCESS_EXEC | ACCESS_WRITE,
++        ];
++        let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
++        // Directed boundary tokens: exact multiples of 256, 255/256/257 neighbours, generation/kind/flags variants, id=0
++        let mut pool: Vec<NmResourceToken> = Vec::new();
++        for id in 0u64..600u64 {
++            for gen_id in [1u32, 2] {
++                pool.push(NmResourceToken { id, generation: gen_id, kind: if gen_id == 1 { 2 } else { 3 }, flags: (gen_id as u16) & 1 });
++            }
++        }
++        for extra in [255u64, 256, 257, 511, 512, 65280, 65535, 65536] {
++            pool.push(NmResourceToken { id: extra, generation: 3, kind: 2, flags: 0 });
++        }
++        let total_ops = 200_000u32;
++        for step in 0..total_ops {
++            rng ^= rng << 13;
++            rng ^= rng >> 7;
++            rng ^= rng << 17;
++            let tok = pool[(rng as usize) % pool.len()];
++            let stg = 1u32 << ((rng >> 16) % 5);
++            let acc = stages[((rng >> 24) as usize) % stages.len()];
++            hoist_add_dedup(
++                tok,
++                stg,
++                acc,
++                &mut last_hoist,
++                &mut first,
++                &mut targets,
++                &mut seen,
++            );
++            model_add(tok, stg, acc, &mut ref_seen, &mut ref_targets);
++
++            // Verify full vector equality periodically AND on boundary steps
++            if step % 997 == 0 || step + 1 == total_ops {
++                assert_eq!(targets, ref_targets, "hoist_targets mismatch at step {step}");
++            }
++        }
++        assert_eq!(targets, ref_targets);
++        assert!(targets.len() > 200, "expected diverse deduplicated target set");
++        // Ensure last 256-slot boundary entries did not silently drop the >255 slot entries:
++        assert!(targets.len() > 256);
++    }
++
++    #[test]
++    fn b1_hoist_u16_high_water_never_overflows() {
++        let mut last_hoist = ((0u64, 0u32, 0u16, 0u16), 0usize);
++        let mut first = [u16::MAX; 256];
++        let mut targets: Vec<(NmResourceToken, u32, u32)> = Vec::new();
++        let mut seen = crate::FxHashMap::default();
++        let mut ref_targets: Vec<(NmResourceToken, u32, u32)> = Vec::new();
++        let mut ref_seen = crate::FxHashMap::default();
++
++        // 70,000 distinct ids cross u16::MAX (65,535) target count cleanly.
++        for id in 1u64..=70_000u64 {
++            let tok = NmResourceToken { id, generation: 1, kind: 2, flags: 0 };
++            hoist_add_dedup(
++                tok,
++                1,
++                ACCESS_READ,
++                &mut last_hoist,
++                &mut first,
++                &mut targets,
++                &mut seen,
++            );
++            model_add(tok, 1, ACCESS_READ, &mut ref_seen, &mut ref_targets);
++        }
++        // Second pass revisiting colliding slots and hash-table entries with write bits.
++        for id in (1u64..=70_000u64).rev() {
++            let tok = NmResourceToken { id, generation: 1, kind: 2, flags: 0 };
++            hoist_add_dedup(
++                tok,
++                2,
++                ACCESS_WRITE,
++                &mut last_hoist,
++                &mut first,
++                &mut targets,
++                &mut seen,
++            );
++            model_add(tok, 2, ACCESS_WRITE, &mut ref_seen, &mut ref_targets);
++        }
++        assert_eq!(targets.len(), 70_000);
++        assert_eq!(targets, ref_targets);
++    }
++}
+diff --git a/rust/metal-plan/src/sync.rs b/rust/metal-plan/src/sync.rs
+index aa37265b2dff705f121307e097890e605d7f4b43..f64a953f9b2115a81bbe6ec74659b2cb1b8cec7c 100644
+--- a/rust/metal-plan/src/sync.rs
++++ b/rust/metal-plan/src/sync.rs
+@@ -136,11 +136,19 @@ impl CacheOwnershipTracker {
+         // strictly to Phase 3 (under `d.inner` lock: `root_cleaned_cpu_gen` updates ONLY AFTER
+         // `backend.make_gpu_visible` returns `Ok(())`, and `GpuDirty` updates ONLY AFTER
+         // `backend.submit` returns `Ok(fence)`), so aborted/failed commits never corrupt state.
+-        let is_non_iosurface_host_import = needs_clean
+-            && desc.token.kind != native_metal_schema::ResourceKind::ExternalIoSurface as u16;
++        let is_host_import = desc.visibility.coherency_mode
++            == CoherencyMode::HostImportExplicitMaint as u32
++            || (desc.visibility.capability_flags & visibility_flags::EXTERNAL_SHARED) != 0;
++        let is_cpu_writable_buf_or_heap = desc.visibility.cpu_access_mask != 0
++            && (desc.visibility.capability_flags & visibility_flags::NO_CPU_MAP) == 0
++            && (desc.token.kind == native_metal_schema::ResourceKind::Buffer as u16
++                || desc.token.kind == native_metal_schema::ResourceKind::Heap as u16);
++        let may_have_untracked_cpu_writes = needs_clean
++            && desc.token.kind != native_metal_schema::ResourceKind::ExternalIoSurface as u16
++            && (is_host_import || is_cpu_writable_buf_or_heap);
+         let action = if needs_clean
+             && (owner == CacheOwner::CpuDirty
+-                || (is_non_iosurface_host_import
++                || (may_have_untracked_cpu_writes
+                     && owner != CacheOwner::GpuDirty
+                     && (gpu_access & (ACCESS_READ | ACCESS_EXEC)) != 0))
+         {
+@@ -1461,3 +1469,101 @@ impl HazardTracker {
+         self.heap_states.values().map(|s| s.written_ranges.len()).sum()
+     }
+ }
++
++#[cfg(test)]
++mod m22b_b1_clean_tests {
++    use super::*;
++    use native_metal_schema::ResourceKind;
++
++    fn make_desc(kind: ResourceKind, coh: CoherencyMode, cap_flags: u32, cpu_mask: u32, id: u64) -> NmResourceDescriptor {
++        let mut d: NmResourceDescriptor = unsafe { core::mem::zeroed() };
++        d.token.id = id;
++        d.token.generation = 1;
++        d.token.kind = kind as u16;
++        d.visibility.coherency_mode = coh as u32;
++        d.visibility.capability_flags = cap_flags;
++        d.visibility.cpu_access_mask = cpu_mask;
++        d
++    }
++
++    #[test]
++    fn b1_private_non_cpu_writable_kinds_skip_untracked_clean() {
++        let cap = visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU;
++        // Texture2D / DescriptorPool / ShaderBinary are never classified as CPU-writable
++        // Buffer/Heap even if a flag bit is present -> no untracked host-write Clean fallback.
++        for (i, k) in [ResourceKind::Texture2D, ResourceKind::DescriptorPool, ResourceKind::ShaderBinary]
++            .into_iter()
++            .enumerate()
++        {
++            for cpu_mask in [0u32, 3u32] {
++                let mut tr = CacheOwnershipTracker::default();
++                let d = make_desc(k, CoherencyMode::OwnedCoherent, cap, cpu_mask, 100 + i as u64);
++                assert_eq!(
++                    tr.prepare_for_gpu(&d, ACCESS_READ),
++                    CacheAction::None,
++                    "kind {k:?} cpu_mask {cpu_mask} must not receive untracked Clean fallback"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn b1_private_texture_with_no_cpu_map_or_no_cap_flag_skips() {
++        // NO_CPU_MAP buffer -> is_cpu_writable_buf_or_heap false -> skipped when Clean
++        let mut tr = CacheOwnershipTracker::default();
++        let d_nomap = make_desc(
++            ResourceKind::Buffer,
++            CoherencyMode::OwnedCoherent,
++            visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU | visibility_flags::NO_CPU_MAP,
++            3,
++            500,
++        );
++        assert_eq!(tr.prepare_for_gpu(&d_nomap, ACCESS_READ), CacheAction::None);
++    }
++
++    #[test]
++    fn b1_cpu_writable_buffer_and_host_import_still_clean_for_read() {
++        let mut tr = CacheOwnershipTracker::default();
++        // CPU-writable Buffer (no NO_CPU_MAP) with needs_clean flag -> still cleans to cover untracked host writes
++        let d_buf = make_desc(
++            ResourceKind::Buffer,
++            CoherencyMode::OwnedCoherent,
++            visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU,
++            3,
++            600,
++        );
++        assert_eq!(tr.prepare_for_gpu(&d_buf, ACCESS_READ), CacheAction::MakeGpuVisible(d_buf.token));
++
++        // HostImportExplicitMaint texture -> is_host_import true -> still cleans on Clean owner
++        let d_host = make_desc(
++            ResourceKind::Texture2D,
++            CoherencyMode::HostImportExplicitMaint,
++            0,
++            0,
++            601,
++        );
++        assert_eq!(tr.prepare_for_gpu(&d_host, ACCESS_READ), CacheAction::MakeGpuVisible(d_host.token));
++
++        // Host import with GPU Dirty owner and GPU read must NOT clean
++        tr.mark_gpu_written(d_host.token);
++        assert_eq!(tr.prepare_for_gpu(&d_host, ACCESS_READ), CacheAction::None);
++    }
++
++    #[test]
++    fn b1_explicit_cpu_dirty_texture_still_cleans() {
++        let mut tr = CacheOwnershipTracker::default();
++        let d_tex = make_desc(
++            ResourceKind::Texture2D,
++            CoherencyMode::OwnedCoherent,
++            visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU,
++            0,
++            700,
++        );
++        tr.mark_cpu_written(d_tex.token);
++        assert_eq!(
++            tr.prepare_for_gpu(&d_tex, ACCESS_READ),
++            CacheAction::MakeGpuVisible(d_tex.token),
++            "explicitly CPU-dirty private texture must still be made GPU-visible"
++        );
++    }
++}
+diff --git a/tools/run_cpp_tests.py b/tools/run_cpp_tests.py
+index f96a593d476fffa655bd189b52b6bdac3789c4f5..9d10fcfd18636adbac80b0bdd16c006d5cede5b2 100755
+--- a/tools/run_cpp_tests.py
++++ b/tools/run_cpp_tests.py
+@@ -745,10 +745,43 @@ def run_pm4_a8xx_tests(repo_root: Path) -> None:
+         subprocess.run([str(bin_path)], check=True)
+ 
+ 
++def run_pm4_a8xx_m22b_tests(repo_root: Path) -> None:
++    """OPD2511 M22b B3: pure-LF Early-Z / LRZ blend retention assertions on A840 & A740."""
++    pm4_dir = repo_root / "cpp/pm4-a740"
++    with tempfile.TemporaryDirectory() as td:
++        td_path = Path(td)
++        bin_path = td_path / "pm4_a8xx_m22b_test"
++        cmd = [
++            "g++",
++            "-std=c++20",
++            "-Wall",
++            "-Wextra",
++            "-Wno-missing-field-initializers",
++            "-Werror",
++            "-fsanitize=address,undefined",
++            "-fno-omit-frame-pointer",
++            f"-I{repo_root / 'schema/include'}",
++            f"-I{pm4_dir / 'include'}",
++            f"-I{pm4_dir / 'third_party/mesa-registers/generated'}",
++            str(pm4_dir / "src/ib_writer.cpp"),
++            str(pm4_dir / "src/emitter.cpp"),
++            str(pm4_dir / "src/sysmem_3d.cpp"),
++            str(pm4_dir / "src/gmem_a740.cpp"),
++            str(pm4_dir / "src/ubwc_a740.cpp"),
++            str(pm4_dir / "src/descriptors_a740.cpp"),
++            str(pm4_dir / "tests/pm4_a8xx_m22b_test.cpp"),
++            "-o",
++            str(bin_path),
++        ]
++        subprocess.run(cmd, check=True)
++        subprocess.run([str(bin_path)], check=True)
++
++
+ def main() -> int:
+     repo_root = Path(__file__).resolve().parents[1]
+     run_pm4_a740_tests(repo_root)
+     run_pm4_a8xx_tests(repo_root)
++    run_pm4_a8xx_m22b_tests(repo_root)
+     run_compiler_shim_tests(repo_root)
+     return 0
+ 
