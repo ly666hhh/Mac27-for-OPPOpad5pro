@@ -35,7 +35,7 @@ BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pad-rotate-build.XXXXXX")"
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
 echo "==> Running portable C policy host tests (TouchRotation, AutoRotate, AutoStream, SensorsPolicy rotation)"
-"$CC" -std=c11 -Wall -Wextra -Werror -O2 \
+"$CC" -isysroot "$SDK" -std=c11 -Wall -Wextra -Werror -O2 \
     -I "$SCRIPT_DIR" -I "$SCRIPT_DIR/tests" \
     "$SCRIPT_DIR/tests/auto_host.c" "$SCRIPT_DIR/SensorsPolicy.c" "$SCRIPT_DIR/AutoRotate.c" "$SCRIPT_DIR/AutoStream.c" \
     -o "$BUILD_DIR/auto_host"
