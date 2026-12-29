@@ -52,15 +52,24 @@ jobs:
       - name: Clone pinned UniXNU & UniXNU-iceland
         run: |
           mkdir -p ws
-          git clone --depth 50 https://github.com/UniXNU/UniXNU.git ws/UniXNU
-          git -C ws/UniXNU checkout 5bb4488 || true
-          git -C ws/UniXNU submodule update --init --recursive --depth 1 || true
+          UNIXNU_SHA="5bb44887521c316c5a902a720c4595838be56db2"
+          ICELAND_SHA="4600ec2a65bd16abdb7c97958afa62559ac1cc14"
+          git init ws/UniXNU
+          git -C ws/UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+          git -C ws/UniXNU fetch --depth 1 origin "$UNIXNU_SHA"
+          git -C ws/UniXNU checkout --detach FETCH_HEAD
+          test "$(git -C ws/UniXNU rev-parse HEAD)" = "$UNIXNU_SHA"
+          git -C ws/UniXNU submodule update --init --recursive --depth 1 || git -C ws/UniXNU submodule update --init --recursive || true
+          test -f ws/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
           if [ ! -d ws/UniXNU/drivers/NativeMetal/cpp ]; then
             rm -rf ws/UniXNU/drivers/NativeMetal
             git clone --depth 5 https://github.com/UniXNU/NativeMetal.git ws/UniXNU/drivers/NativeMetal
           fi
-          git clone --depth 50 https://github.com/zhangxucheng018/UniXNU-iceland.git ws/UniXNU-iceland
-          git -C ws/UniXNU-iceland checkout 4600ec2 || true
+          git init ws/UniXNU-iceland
+          git -C ws/UniXNU-iceland remote add origin https://github.com/zhangxucheng018/UniXNU-iceland.git
+          git -C ws/UniXNU-iceland fetch --depth 1 origin "$ICELAND_SHA"
+          git -C ws/UniXNU-iceland checkout --detach FETCH_HEAD
+          test "$(git -C ws/UniXNU-iceland rev-parse HEAD)" = "$ICELAND_SHA"
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
       - name: Pin NativeMetal 46e522aa baseline and apply rebased Adreno 840 M24b patches
