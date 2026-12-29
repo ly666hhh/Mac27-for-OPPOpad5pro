@@ -1,0 +1,1836 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+index 857f0f9..04c92e7 100755
+--- a/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/a8xx_diag_switches.hpp
+@@ -39,4 +39,15 @@ inline bool a8xx_force_rebind_pso_enabled() {
+     return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_FORCE_REBIND_PSO", true);
+ }
+ 
++// Experimental M24-B switch: default OFF (strictly opt-in; M9.5 default path stays
++// byte-identical). NATIVE_METAL_A8XX_LIGHT_REBIND_PSO=1 (or
++// /tmp/nm_a8xx_light_rebind_pso_on) turns a same-PSO / same-SDS A8XX re-bind into a
++// lightweight refresh: only SP_UPDATE_CNTL + PC_VS_INPUT_CNTL + necessary SDS/UBO
++// invalidations are emitted instead of repeating every resident dynamic-invariant
++// pipeline register. Intended for A/B validation of desktop menu-bar / Safari glyphs;
++// keep OFF until on-device pixel parity is proven.
++inline bool a8xx_light_rebind_pso_enabled() {
++    return a8xx_diag_env_enabled("NATIVE_METAL_A8XX_LIGHT_REBIND_PSO", false);
++}
++
+ } // namespace nm::pm4
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index c74c213..b3634f0 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -207,6 +207,25 @@ uint32_t a740_vsc_promote_min_draws() {
+     return md;
+ }
+ 
++// OPD2511 M24-B: Adreno 840 (nm_chip_a8xx) 18 MiB GMEM full-screen CLEAR+STORE
++// promotion. Previously only A740 (opt-in UBWC clear) and A750 (clear+!load) bypassed
++// the all_persistent_tiled63_1x SYSMEM demotion; A840 had no such branch, so 3392x2400
++// BGRA8 TILE6_3/UBWC4 clear-only desktop composition passes (planner: 3 tiles at the
++// 96x32 tile granularity within the 0xFCC000 usable window) fell back to SYSMEM.
++// Default ON for A840 only. Runtime rollback (dynamic, for A/B testing):
++//   NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE=0 (or "false"/"off")
++//   /tmp/nm_a840_gmem_clear_promote_off (checked when the env var is unset; the ObjC
++//   plugin constructor also maps it to the env var before any lazy cache is evaluated).
++bool a840_gmem_clear_promote_enabled() {
++    const char *env = std::getenv("NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE");
++    if (env && env[0] != 0) {
++        if (env[0] == '0' && env[1] == 0) return false;
++        if (std::strcmp(env, "false") == 0 || std::strcmp(env, "off") == 0) return false;
++        return true;
++    }
++    return ::access("/tmp/nm_a840_gmem_clear_promote_off", F_OK) != 0;
++}
++
+ bool a740_demote_linear_mrt_ls_enabled() {
+     static const bool enabled = []() {
+         const char *env = std::getenv("NATIVE_METAL_A740_DEMOTE_LINEAR_MRT_LS");
+@@ -2833,6 +2852,115 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     }
+                     return NM_EMIT_OK;
+                 }
++                // OPD2511 M24-B (main line C): strictly opt-in A8XX LIGHT_REBIND_PSO
++                // experiment. Default OFF, so every word of the M9.5 default path above and
++                // below is unchanged. When explicitly enabled and the incoming PSO payload
++                // and per-PSO SDS address/dwords are byte-identical to the resident bind
++                // (non-binning), skip re-writing the dynamic-invariant PSO registers and
++                // emit only the A8XX lightweight refresh:
++                //   1. SP_UPDATE_CNTL (exact same stage mask as the full pipeline bind)
++                //   2. PC_VS_INPUT_CNTL refreshed to the current VFD fetch/sideband counts
++                //   3. framebuffer-fetch SB6_FS_TEX reload after SP_UPDATE_CNTL.fs_state=1
++                //   4. necessary per-draw SDS-group invalidation + UBO/PF/VS-driver-param
++                //      cache invalidation forced by SP_UPDATE_CNTL
++                // Immutable PSO SDS group 0 is NOT re-emitted: same-VA group stays enabled.
++                if (nm_chip_a8xx && nm::pm4::a8xx_light_rebind_pso_enabled() &&
++                    !pstate.binning_only && pstate.last_pipe_valid &&
++                    c.payload_bytes == pstate.last_pipe_len &&
++                    pstate.last_sds_va == eff_sds_va &&
++                    pstate.last_sds_dwords == eff_sds_dwords &&
++                    std::memcmp(cur_pipe_ptr, payload_base + pstate.last_pipe_off,
++                                c.payload_bytes) == 0) {
++                    NmRenderPipelinePayload light_pl{};
++                    std::memcpy(&light_pl, cur_pipe_ptr, sizeof(light_pl));
++                    const bool light_reads_fb = ((light_pl.fs_flags >> 8u) & 0xFFu) != 0u;
++                    const bool light_in_per_draw_sds =
++                        record_only && pstate.per_draw_sds != nullptr && !pstate.binning_only;
++                    if (!record_only) {
++                        const uint32_t light_fb_budget =
++                            (light_reads_fb && pstate.fb_tex_count > 0u) ? 12u : 0u;
++                        const uint32_t light_oq_z_budget =
++                            (pstate.oq_slot_idx >= 0) ? 4u : 0u;
++                        const uint32_t light_budget = ((eff_sds_va != 0ULL) ? 96u : 418u) +
++                                                      2u + light_fb_budget + light_oq_z_budget;
++                        rs = dst_writer.ensure_budget(light_budget, n_new_bo, n_rel,
++                                                      NM_IB_SEG_CONTAINS_RENDER_PASS);
++                        if (rs != NM_EMIT_OK) return rs;
++                        rs = attach_refs_for(idx);
++                        if (rs != NM_EMIT_OK) return rs;
++                    }
++                    // 1. Stage-state update (A8XX SP_UPDATE_CNTL, same packing as bind).
++                    const auto light_sp_upd = NM_PM4_PACK_A7_A8(nm_chip_a8xx, SP_UPDATE_CNTL,
++                        .vs_state = true, .hs_state = true, .ds_state = true, .gs_state = true,
++                        .fs_state = true, .gfx_uav = true);
++                    rs = dst_writer.emit_reg32(light_sp_upd);
++                    if (rs != NM_EMIT_OK) return rs;
++                    // 2. PC_VS_INPUT_CNTL (A8XX 0x9b0c) keeps the resident VFD counts valid.
++                    //    last_vi_valid==false means no SET_VERTEX_BUFFERS was emitted since the
++                    //    previous full bind, so the resident instr_cnt is 0 (bufferless path).
++                    const uint32_t light_attr_count =
++                        pstate.last_vi_valid ? (pstate.last_vi_attr_count & 0x1Fu) : 0u;
++                    const auto light_pc_vs = PC_VS_INPUT_CNTL(A8XX,
++                        .instr_cnt = light_attr_count,
++                        .sideband_cnt = pstate.vfd_sideband_count & 0x7u);
++                    rs = dst_writer.emit_reg32(light_pc_vs);
++                    if (rs != NM_EMIT_OK) return rs;
++                    // 3. SP_UPDATE_CNTL(.fs_state=1) drops any previously queued FS_TEX load:
++                    //    re-arm the framebuffer-fetch descriptors right after the refresh.
++                    if (light_reads_fb) {
++                        if (pstate.fb_load_offsets != nullptr) {
++                            dst_writer.break_sds_coalesce();
++                            pstate.fb_load_offsets->push_back(dst_writer.word_count());
++                        } else if (pstate.fb_tex_count > 0u) {
++                            rs = dst_writer.emit_fs_tex_indirect_load(pstate.fb_tex_desc_off,
++                                                                       pstate.fb_tex_count);
++                            if (rs != NM_EMIT_OK) return rs;
++                        }
++                    }
++                    // 4. SP_UPDATE invalidates prior constants/UBOs: disable active per-draw
++                    //    SDS groups exactly like the full bind does so stale groups can never
++                    //    replay old constlen / FB-fetch state after this refresh.
++                    if (light_in_per_draw_sds) {
++                        auto &ctx = *pstate.per_draw_sds;
++                        if (ctx.pf_group_active) {
++                            rs = dst_writer.emit_disable_draw_state_group(PassInnerState::PerDrawSdsCtx::kGidPrefetch);
++                            if (rs != NM_EMIT_OK) return rs;
++                            ctx.pf_group_active = false;
++                        }
++                        if (ctx.vi_group_active) {
++                            rs = dst_writer.emit_disable_draw_state_group(PassInnerState::PerDrawSdsCtx::kGidViFull);
++                            if (rs != NM_EMIT_OK) return rs;
++                            rs = dst_writer.emit_disable_draw_state_group(PassInnerState::PerDrawSdsCtx::kGidViBufs);
++                            if (rs != NM_EMIT_OK) return rs;
++                            ctx.vi_group_active = false;
++                        }
++                        rs = ctx.disable_ubo_and_const_groups(dst_writer);
++                        if (rs != NM_EMIT_OK) return rs;
++                        if (light_reads_fb && ctx.bl1_group_active) {
++                            rs = dst_writer.emit_disable_draw_state_group(PassInnerState::PerDrawSdsCtx::kGidBl1);
++                            if (rs != NM_EMIT_OK) return rs;
++                            ctx.bl1_group_active = false;
++                            if (pstate.last_bl_valid[1]) {
++                                rs = emit_graphics_bindless(dst_writer, 1u, pstate.last_bl_va[1], true);
++                                if (rs != NM_EMIT_OK) return rs;
++                            }
++                        }
++                    }
++                    // 5. Cache bookkeeping matching what SP_UPDATE_CNTL invalidates. Keep
++                    //    last_vi_valid / last_dbias_valid / last_ds_valid / group-0 enable:
++                    //    the light path wrote none of the registers those caches describe.
++                    pstate.last_ubo_valid_mask[0] = 0u;
++                    pstate.last_ubo_valid_mask[1] = 0u;
++                    pstate.sds_ubo_dirty_mask[0] = 0u;
++                    pstate.sds_ubo_dirty_mask[1] = 0u;
++                    pstate.last_pf_valid = false;
++                    pstate.last_vs_dp_valid = false;
++                    pstate.a8xx_fs_pre_upd_after_draw = false;
++                    pstate.a8xx_had_draw_since_bind = false;
++                    pstate.a8xx_state_dirty_since_draw = false;
++                    pstate.last_pipe_valid = true;
++                    return NM_EMIT_OK;
++                }
+                 if (prof_is_armed()) {
+                     pstate.dstat.pipe_emitted++;
+                     if (pstate.color_count == 0u) pstate.dstat.fs_disable_binds++;
+@@ -4777,12 +4905,21 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                 bool has_hdr_float_color = false;
+                                 bool any_load = false;
+                                 bool any_clear = false;
++                                // OPD2511 M24-B: mirror of the late all_persistent_tiled63_1x
++                                // attachment eligibility (every stored attachment is TILED6_3 or
++                                // UBWC4 with IO and a non-zero VA). Used to let the A840-only
++                                // clear promotion survive the early pre-VSC SYSMEM short-circuit.
++                                bool a840_all_persistent_att_ok = true;
+                                 for (uint32_t k = 0; k < rp.color_count; ++k) {
+                                     const auto &att = rp.colors[k];
+                                     if (att.pixel_format == NM_FMT_NONE) continue;
+                                     any_att = true;
+                                     const bool has_io = (att.load_action == NM_LOAD_ACTION_LOAD) ||
+                                                         (att.store_action == NM_STORE_ACTION_STORE);
++                                    if ((att.layout != NM_LAYOUT_TILED_6_3 && att.layout != NM_LAYOUT_UBWC_4) ||
++                                        !has_io || att.va == 0ULL) {
++                                        a840_all_persistent_att_ok = false;
++                                    }
+                                     if (!has_io) {
+                                         has_transient_att = true;
+                                         has_transient_color = true;
+@@ -4835,6 +4972,10 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                     if (ds.layout != NM_LAYOUT_TILED_6_3 || !has_io || ds.va == 0ULL) {
+                                         all_persistent_tiled63 = false;
+                                     }
++                                    if ((ds.layout != NM_LAYOUT_TILED_6_3 && ds.layout != NM_LAYOUT_UBWC_4) ||
++                                        !has_io || ds.va == 0ULL) {
++                                        a840_all_persistent_att_ok = false;
++                                    }
+                                     if (has_sep_stencil) {
+                                         if (sep_stencil.va == 0ULL) {
+                                             has_memoryless_ds = true;
+@@ -4843,6 +4984,9 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                         if (sep_stencil.layout != NM_LAYOUT_TILED_6_3 || sep_stencil.va == 0ULL) {
+                                             all_persistent_tiled63 = false;
+                                         }
++                                        if (sep_stencil.layout != NM_LAYOUT_TILED_6_3 || sep_stencil.va == 0ULL) {
++                                            a840_all_persistent_att_ok = false;
++                                        }
+                                     }
+                                 }
+                                 if (!has_tiled_or_ubwc && rp.has_depth_stencil &&
+@@ -4853,6 +4997,18 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                 all_persistent_tiled63 = any_att && all_persistent_tiled63 && !has_scissor_cmd && (plan.total_tiles > 1u);
+                                 (void)any_load;
+                                 const bool has_indirect_draw = facts.indirect;
++                                // OPD2511 M24-B: early pre-VSC bypass for the same A840
++                                // TILED6_3/UBWC4 clear && !load candidate the late promotion
++                                // (see a840_gmem_clear_promote_ok) keeps in GMEM. Without this
++                                // the early all_persistent_tiled63 / HDR / heavy-depth
++                                // short-circuit would route a TILED6_3 3392x2400 clear pass
++                                // back to SYSMEM before the late gate is ever reached.
++                                const bool a840_gmem_clear_promote_early =
++                                    limits.chip_id == NM_ADRENO840_CHIP_ID &&
++                                    a840_gmem_clear_promote_enabled() &&
++                                    any_att && a840_all_persistent_att_ok &&
++                                    any_clear && !any_load && !has_indirect_draw &&
++                                    plan.total_tiles <= 4u && early_draw_count <= 2048u;
+                                 const bool has_transient_depth =
+                                     rp.has_depth_stencil &&
+                                     rp.depth_stencil.load_action != NM_LOAD_ACTION_LOAD &&
+@@ -5006,6 +5162,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                     !a750_depth_only_shadow_sysmem &&
+                                     (a750_gmem_clear_ubwc ||
+                                      a740_gmem_clear_ubwc ||
++                                     a840_gmem_clear_promote_early ||
+                                      (!hw_vsc_disabled(limits.chip_id) &&
+                                       vsc_gmem_tiled_1x_enabled() &&
+                                       limits.vsc_bo_va != 0ULL &&
+@@ -6519,6 +6676,27 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                     post_any_clear = true;
+                                 }
+                             }
++                            // OPD2511 M24-B: A840-only clear && !load promotion. Keep the
++                            // aperture/tile-count/draw-count guard conservative: <= 4 active
++                            // tiles (no HW-VSC on A840 => >4 tiles would replay VS too many
++                            // times), no indirect draws, at most 2048 draws. Stencil load
++                            // actions are also excluded: "clear only" must not pull old
++                            // stencil pixels into GMEM.
++                            bool a840_any_stencil_load = false;
++                            if (rp.has_depth_stencil &&
++                                (rp.depth_stencil.flags & NM_ATT_FLAG_HAS_STENCIL_ACTIONS) != 0u) {
++                                const uint32_t sl =
++                                    (rp.depth_stencil.flags >> NM_ATT_FLAG_STENCIL_LOAD_SHIFT) &
++                                    NM_ATT_FLAG_STENCIL_LOAD_MASK;
++                                if (sl == NM_LOAD_ACTION_LOAD) a840_any_stencil_load = true;
++                            }
++                            const bool a840_gmem_clear_promote_ok =
++                                limits.chip_id == NM_ADRENO840_CHIP_ID &&
++                                a840_gmem_clear_promote_enabled() &&
++                                post_any_clear && !post_any_load && !a840_any_stencil_load &&
++                                gmem_active_tiles <= 4u &&
++                                !pass_has_indirect_draw &&
++                                pass_draw_count <= 2048u;
+                             all_persistent_tiled63_1x = any_att && ok && (gmem_active_tiles > 1u);
+                             if (all_persistent_tiled63_1x &&
+                                 ((vsc_eligible_base && vsc_gmem_tiled_1x_enabled() && pass_draw_count >= 4u) ||
+@@ -6526,7 +6704,8 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                   vsc_eligible_base && !post_any_load &&
+                                   pass_draw_count >= a740_vsc_promote_min_draws()) ||
+                                  (limits.chip_id == NM_ADRENO750_CHIP_ID && post_any_clear && !post_any_load) ||
+-                                 post_a740_gmem_clear_ubwc)) {
++                                 post_a740_gmem_clear_ubwc ||
++                                 a840_gmem_clear_promote_ok)) {
+                                 all_persistent_tiled63_1x = false;
+                                 vsc_promoted_tiled63 = true;
+                             }
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp
+new file mode 100644
+index 0000000..bb8e4a8
+--- /dev/null
++++ b/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp
+@@ -0,0 +1,1492 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// OPD2511 M24-B PM4 regression tests (pure LF, standalone file).
++//
++// Main line B: Adreno 840 (A8XX) 18 MiB GMEM full-screen CLEAR+STORE promotion
++//   - real 3392x2400 BGRA8 TILE6_3/UBWC4 planner results (3 tiles single attachment,
++//     5 tiles dual attachment within the 0xFCC000 usable window; 96x32 alignment)
++//   - CLEAR+STORE multi-draw passes stay in GMEM (full tile markers/IB2 body, zero
++//     CP_PROTECT hits, zero CACHE_FLUSH7)
++//   - LOAD+STORE, indirect draws, >4 active tiles, >2048 draws, env=0 and the
++//     /tmp rollback file fall back to SYSMEM exactly like the pre-M24-B baseline
++//   - A740 / A750 outputs are bit-identical to the pristine 0031 baseline
++//
++// Main line C: strictly opt-in A8XX LIGHT_REBIND_PSO experiment
++//   - default FORCE_REBIND_PSO=1 output: FNV-1a word hash identical to the pristine
++//     0031/M9.5 baseline (both inline and per-PSO SDS paths)
++//   - FORCE_REBIND_PSO=0 dedup output: identical to baseline
++//   - LIGHT_REBIND_PSO=1: only SP_UPDATE_CNTL + PC_VS_INPUT_CNTL + the following UBO
++//     load are emitted between the two draws; no CRB/immutable/VFD/PSO re-write
++//   - changed PSO payload or changed SDS address still takes the full bind path
++//
++// Built and run under ASan/UBSan by tools/run_cpp_tests.py.
++#include <algorithm>
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <unistd.h>
++#include <vector>
++
++#include "native_metal/command_batch.h"
++#include "pm4_a740/ib_writer.hpp"
++#include "pm4_a740/descriptors_a740.h"
++#include "pm4_a740/pm4_a740_cabi.h"
++#include "pm4_a740/gmem_a740.h"
++#include "pm4_a740/ubwc_a740.h"
++#include "pm4_a740/a8xx_diag_switches.hpp"
++#include "a8xx_reg_allowlist.h"
++
++namespace {
++
++NmResourceDescriptor make_res(uint64_t id, uint16_t kind, uint64_t va, uint64_t size,
++                              uint64_t as_gen, uint16_t fmt = NM_FMT_NONE,
++                              uint32_t w = 0, uint32_t h = 0, uint32_t stride = 0,
++                              uint16_t layout = NM_LAYOUT_LINEAR) {
++    NmResourceDescriptor d{};
++    d.token.id = id;
++    d.token.generation = 1;
++    d.token.kind = kind;
++    d.gpu_addr.va = va;
++    d.gpu_addr.address_space_generation = as_gen;
++    d.gpu_addr.size_bytes = size;
++    d.gpu_addr.align_bytes = 4096;
++    d.visibility.coherency_mode = NM_COHERENCY_OWNED_COHERENT;
++    d.visibility.cpu_access_mask = 3;
++    d.visibility.gpu_access_mask = 3;
++    d.layout = layout;
++    d.pixel_format = fmt;
++    d.width = w;
++    d.height = h;
++    d.stride_bytes = stride;
++    return d;
++}
++
++std::vector<uint8_t> build_batch(uint64_t as_gen,
++                                 const std::vector<NmCommandRecord> &cmds,
++                                 const std::vector<NmResourceDescriptor> &ress,
++                                 const std::vector<NmRelocEntry> &rels,
++                                 const std::vector<NmFenceDependency> &fences,
++                                 const std::vector<uint8_t> &payload) {
++    NmCommandBatchHeader hdr{};
++    hdr.magic = NM_COMMAND_BATCH_MAGIC;
++    hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++    hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++    hdr.header_bytes = sizeof(NmCommandBatchHeader);
++    hdr.feature_bits = 1;
++    hdr.backend_kind = NM_BACKEND_LINUX_MSM;
++    hdr.flags = NM_BATCH_FLAG_RELEASE_NO_SAMPLING;
++    hdr.address_space_generation = as_gen;
++    hdr.batch_id = 100;
++    hdr.command_count = static_cast<uint32_t>(cmds.size());
++    hdr.resource_count = static_cast<uint32_t>(ress.size());
++    hdr.reloc_count = static_cast<uint32_t>(rels.size());
++    hdr.fence_count = static_cast<uint32_t>(fences.size());
++
++    uint32_t off = sizeof(NmCommandBatchHeader);
++    hdr.commands_offset = off;
++    hdr.commands_bytes = hdr.command_count * static_cast<uint32_t>(sizeof(NmCommandRecord));
++    off += hdr.commands_bytes;
++    hdr.resources_offset = off;
++    hdr.resources_bytes = hdr.resource_count * static_cast<uint32_t>(sizeof(NmResourceDescriptor));
++    off += hdr.resources_bytes;
++    hdr.relocs_offset = off;
++    hdr.relocs_bytes = hdr.reloc_count * static_cast<uint32_t>(sizeof(NmRelocEntry));
++    off += hdr.relocs_bytes;
++    hdr.fences_offset = off;
++    hdr.fences_bytes = hdr.fence_count * static_cast<uint32_t>(sizeof(NmFenceDependency));
++    off += hdr.fences_bytes;
++    hdr.payload_offset = off;
++    hdr.payload_bytes = static_cast<uint32_t>(payload.size());
++    off += hdr.payload_bytes;
++    hdr.total_bytes = off;
++
++    std::vector<uint8_t> out(off, 0);
++    std::memcpy(out.data(), &hdr, sizeof(hdr));
++    if (!cmds.empty()) std::memcpy(out.data() + hdr.commands_offset, cmds.data(), hdr.commands_bytes);
++    if (!ress.empty()) std::memcpy(out.data() + hdr.resources_offset, ress.data(), hdr.resources_bytes);
++    if (!rels.empty()) std::memcpy(out.data() + hdr.relocs_offset, rels.data(), hdr.relocs_bytes);
++    if (!fences.empty()) std::memcpy(out.data() + hdr.fences_offset, fences.data(), hdr.fences_bytes);
++    if (!payload.empty()) std::memcpy(out.data() + hdr.payload_offset, payload.data(), hdr.payload_bytes);
++    const uint32_t crc = nm_command_batch_compute_checksum(out.data(), out.size());
++    std::memcpy(out.data() + offsetof(NmCommandBatchHeader, checksum), &crc, sizeof(crc));
++    return out;
++}
++
++bool last_reg_value(const std::vector<uint32_t> &words, uint32_t reg, uint32_t *out) {
++    bool found = false;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 4u) {
++            const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = hdr & 0x7Fu;
++            for (uint32_t k = 0; k < cnt; ++k) {
++                if (base + k == reg) { *out = words[i + 1u + k]; found = true; }
++            }
++            i += 1u + cnt;
++        } else if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            if (op == CP_CONTEXT_REG_BUNCH) {
++                for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
++                    if (words[i + 1u + k] == reg) { *out = words[i + 2u + k]; found = true; }
++                }
++            }
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            return found;
++        }
++    }
++    return found;
++}
++
++void collect_reg_values(const std::vector<uint32_t> &words, uint32_t reg, std::vector<uint32_t> &out) {
++    out.clear();
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 4u) {
++            const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = hdr & 0x7Fu;
++            for (uint32_t k = 0; k < cnt; ++k) {
++                if (base + k == reg) out.push_back(words[i + 1u + k]);
++            }
++            i += 1u + cnt;
++        } else if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            if (op == CP_CONTEXT_REG_BUNCH) {
++                for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
++                    if (words[i + 1u + k] == reg) out.push_back(words[i + 2u + k]);
++                }
++            }
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            break;
++        }
++    }
++}
++
++uint32_t count_pkt7(const std::vector<uint32_t> &words, uint32_t target_op) {
++    uint32_t n = 0u;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            assert(i + 1u + cnt <= words.size());
++            if (op == target_op) ++n;
++            i += 1u + cnt;
++        } else if (type == 4u) {
++            const uint32_t cnt = hdr & 0x7Fu;
++            assert(i + 1u + cnt <= words.size());
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            assert(false);
++        }
++    }
++    return n;
++}
++
++uint32_t count_ev7(const std::vector<uint32_t> &words, enum vgt_event_type ev) {
++    uint32_t n = 0u;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            assert(i + 1u + cnt <= words.size());
++            if (op == CP_EVENT_WRITE7 && cnt >= 1u &&
++                (words[i + 1u] & 0x3Fu) == static_cast<uint32_t>(ev)) {
++                ++n;
++            }
++            i += 1u + cnt;
++        } else if (type == 4u) {
++            const uint32_t cnt = hdr & 0x7Fu;
++            assert(i + 1u + cnt <= words.size());
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            assert(false);
++        }
++    }
++    return n;
++}
++
++uint32_t count_gmem_tile_markers(const std::vector<uint32_t> &words) {
++    const uint32_t want = static_cast<uint32_t>(
++        A6XX_CP_SET_MARKER_0_MODE(RM6_BIN_RENDER_START) | A6XX_CP_SET_MARKER_0_USES_GMEM);
++    uint32_t n = 0u;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            assert(i + 1u + cnt <= words.size());
++            if (op == CP_SET_MARKER && cnt >= 1u && words[i + 1u] == want) ++n;
++            i += 1u + cnt;
++        } else if (type == 4u) {
++            const uint32_t cnt = hdr & 0x7Fu;
++            assert(i + 1u + cnt <= words.size());
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            assert(false);
++        }
++    }
++    return n;
++}
++
++uint64_t fnv1a_words(const std::vector<uint32_t> &words) {
++    uint64_t h = 14695981039346656037ULL;
++    for (uint32_t v : words) {
++        h ^= v;
++        h *= 1099511628211ULL;
++    }
++    return h;
++}
++
++bool reg_in_allowlist(uint32_t reg) {
++    return std::binary_search(kA8xxAllowedRegs, kA8xxAllowedRegs + kA8xxAllowedRegCount, reg);
++}
++
++// Every Type-4 / CRB register in the stream must be A8XX-valid, outside IcelandA840Protect,
++// and never RB_CCU_CNTL (0x8e07). Returns the checked register count.
++uint32_t check_a8xx_words(const std::vector<uint32_t> &words, const char *label) {
++    uint32_t checked = 0u;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 4u) {
++            const uint32_t base = (hdr >> 8u) & 0x3FFFFu;
++            const uint32_t cnt = hdr & 0x7Fu;
++            assert(i + 1u + cnt <= words.size());
++            for (uint32_t k = 0; k < cnt; ++k) {
++                const uint32_t reg = base + k;
++                const bool allowed = reg_in_allowlist(reg);
++                const bool prot = nm::pm4::a8xx_reg_cp_protected(reg);
++                if (!allowed || prot || reg == 0x8e07u) {
++                    std::fprintf(stderr, "M24B %s: illegal A8XX Type-4 reg 0x%05x (allowed=%d cp_protect=%d)\n",
++                                 label, reg, allowed ? 1 : 0, prot ? 1 : 0);
++                    assert(false);
++                }
++                ++checked;
++            }
++            i += 1u + cnt;
++        } else if (type == 7u) {
++            const uint32_t op = (hdr >> 16u) & 0x7Fu;
++            const uint32_t cnt = hdr & 0x7FFFu;
++            assert(i + 1u + cnt <= words.size());
++            if (op == CP_CONTEXT_REG_BUNCH) {
++                for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
++                    const uint32_t reg = words[i + 1u + k];
++                    const bool allowed = reg_in_allowlist(reg);
++                    const bool prot = nm::pm4::a8xx_reg_cp_protected(reg);
++                    if (!allowed || prot || reg == 0x8e07u) {
++                        std::fprintf(stderr, "M24B %s: illegal A8XX CRB reg 0x%05x (allowed=%d cp_protect=%d)\n",
++                                     label, reg, allowed ? 1 : 0, prot ? 1 : 0);
++                        assert(false);
++                    }
++                    ++checked;
++                }
++            }
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            std::fprintf(stderr, "M24B %s: unexpected PM4 packet type %u at word %zu (hdr 0x%08x)\n",
++                         label, type, i, hdr);
++            assert(false);
++        }
++    }
++    return checked;
++}
++
++// ============================================================================
++// Main line B: A840 18 MiB GMEM clear-promote
++// ============================================================================
++struct GmemEmitResult {
++    NmPm4PassEmitStats stats{};
++    std::vector<uint32_t> words;
++    std::vector<uint32_t> ib2;
++};
++
++GmemEmitResult emit_gmem_case(uint32_t chip_id, uint32_t w, uint32_t h, uint32_t natt,
++                              uint32_t layout, uint32_t load_action, uint32_t draws,
++                              bool indirect) {
++    const uint64_t as_gen = 966ULL;
++    uint32_t stride = 0u;
++    uint64_t color_sz = 0ULL;
++    for (uint32_t i = 0; i < natt; ++i) {
++        if (layout == NM_LAYOUT_UBWC_4) {
++            NmA740Ubwc4Layout u{};
++            assert(nm_a740_compute_ubwc4_layout(w, h, NM_FMT_BGRA8_UNORM, 1u, 1u, 1u, &u) == NM_EMIT_OK);
++            stride = u.pixel_pitch;
++            color_sz = u.total_bo_bytes;
++        } else {
++            assert(layout == NM_LAYOUT_TILED_6_3);
++            NmA740Tiled63Layout tl{};
++            assert(nm_a740_compute_tiled63_layout(w, h, NM_FMT_BGRA8_UNORM, 1u, 1u, &tl) == NM_EMIT_OK);
++            stride = tl.pixel_pitch;
++            color_sz = tl.total_bo_bytes;
++        }
++    }
++    std::vector<NmResourceDescriptor> ress = {
++        make_res(1, NM_RES_SHADER_BINARY, 0x00000001A1000000ULL, 4096ULL, as_gen),
++        make_res(2, NM_RES_SHADER_BINARY, 0x00000001A1010000ULL, 4096ULL, as_gen),
++    };
++    for (uint32_t i = 0; i < natt; ++i) {
++        ress.push_back(make_res(3u + i, NM_RES_TEXTURE_2D,
++                                0x00000001A2000000ULL + static_cast<uint64_t>(i) * 0x04000000ULL,
++                                color_sz, as_gen, NM_FMT_BGRA8_UNORM, w, h, stride, layout));
++    }
++    if (indirect) {
++        ress.push_back(make_res(9, NM_RES_BUFFER, 0x00000001A9000000ULL, 4096ULL, as_gen));
++    }
++
++    NmRenderPassBeginPayload rp{};
++    rp.render_mode = NM_RENDER_MODE_GMEM;
++    rp.color_count = natt;
++    rp.sample_count = 1u;
++    rp.render_width = w;
++    rp.render_height = h;
++    for (uint32_t i = 0; i < natt; ++i) {
++        rp.colors[i].va = ress[2u + i].gpu_addr.va;
++        rp.colors[i].size_bytes = color_sz;
++        rp.colors[i].width = w;
++        rp.colors[i].height = h;
++        rp.colors[i].stride_bytes = stride;
++        rp.colors[i].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[i].layout = layout;
++        rp.colors[i].load_action = load_action;
++        rp.colors[i].store_action = NM_STORE_ACTION_STORE;
++    }
++    NmRenderPipelinePayload pso{};
++    pso.vs_va = ress[0].gpu_addr.va;
++    pso.fs_va = ress[1].gpu_addr.va;
++    pso.vs_instrlen = 1u;
++    pso.fs_instrlen = 1u;
++    pso.vs_constlen_vec4s = 4u;
++    pso.fs_constlen_vec4s = 4u;
++    pso.vs_full_regs = 4u;
++    pso.fs_full_regs = 4u;
++    pso.vs_half_regs = 2u;
++    pso.fs_half_regs = 2u;
++    pso.vpc_stride = 4u;
++    pso.pos_loc = 0u;
++    pso.psize_loc = 255u;
++    pso.vs_out_count = 1u;
++    pso.vfd_vertex_regid = 0xFCu;
++    pso.vfd_instance_regid = 0xFCu;
++    pso.ps_ij_persp_pixel_regid = 0xFCu;
++    pso.ps_output_regid = 0u;
++    pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++    pso.color_write_mask = 0xFu;
++    pso.sample_count = 1u;
++    pso.fs_flags = 0u;
++
++    std::vector<uint8_t> pl;
++    auto push_b = [&](const void *p, size_t n) -> uint32_t {
++        while (pl.size() % 8u != 0u) pl.push_back(0u);
++        const uint32_t off = static_cast<uint32_t>(pl.size());
++        pl.resize(off + n);
++        std::memcpy(pl.data() + off, p, n);
++        return off;
++    };
++    const uint32_t rp_off = push_b(&rp, sizeof(rp));
++    const uint32_t pso_off = push_b(&pso, sizeof(pso));
++
++    std::vector<NmCommandRecord> cmds;
++    std::vector<NmRelocEntry> rels;
++    auto add = [&](NmCommandRecord c, int r0 = -1, int r1 = -1) {
++        c.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        c.pass_id = 1u;
++        const uint32_t ci = static_cast<uint32_t>(cmds.size());
++        cmds.push_back(c);
++        if (r0 >= 0) rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(r0), 0u,
++                                                ress[static_cast<size_t>(r0)].gpu_addr.va, 1u, 0u});
++        if (r1 >= 0) rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(r1), 0u,
++                                                ress[static_cast<size_t>(r1)].gpu_addr.va, 1u, 0u});
++    };
++    {
++        NmCommandRecord c{};
++        c.opcode = NM_CMD_BEGIN_PASS;
++        c.resource_start = 2u;
++        c.resource_count = natt;
++        c.payload_offset = rp_off;
++        c.payload_bytes = sizeof(rp);
++        c.inline_args[0] = 1u;
++        c.inline_args[1] = 1u;
++        add(c, 2, natt == 2u ? 3 : -1);
++    }
++    {
++        NmCommandRecord c{};
++        c.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++        c.resource_start = 0u;
++        c.resource_count = 2u;
++        c.payload_offset = pso_off;
++        c.payload_bytes = sizeof(pso);
++        add(c, 0, 1);
++    }
++    for (uint32_t d = 0u; d < draws; ++d) {
++        NmCommandRecord c{};
++        if (indirect && d == 0u) {
++            c.opcode = NM_CMD_DRAW_PRIMITIVES_INDIRECT;
++            c.inline_args[0] = ress[2u + natt].gpu_addr.va;
++            c.inline_args[1] = static_cast<uint64_t>(NM_PRIM_TRIANGLE_LIST) | (1ULL << 32);
++            c.inline_args[2] = 16ULL;
++            add(c, 2 + static_cast<int>(natt), -1);
++        } else {
++            c.opcode = NM_CMD_DRAW_PRIMITIVES;
++            c.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++            c.inline_args[1] = 3ULL << 32;
++            c.inline_args[2] = 1ULL;
++            add(c);
++        }
++    }
++    {
++        NmCommandRecord c{};
++        c.opcode = NM_CMD_END_PASS;
++        c.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++        c.pass_id = 1u;
++        c.inline_args[0] = 1u;
++        cmds.push_back(c);
++    }
++    const auto batch = build_batch(as_gen, cmds, ress, rels, {}, pl);
++    nm_pm4_a740_reset_pass_emit_stats();
++    NmPm4EmitConfig cfg{65536u, 256u, 1024u, 128u, chip_id,
++                        NM_PM4_EMIT_FLAG_GMEM_IB2 | NM_PM4_EMIT_FLAG_NO_RELOC_TABLES};
++    NmPm4SegmentedResult res{};
++    const NmEmitStatus st = nm_pm4_a740_emit_batch(batch.data(), batch.size(), as_gen, &cfg, &res);
++    assert(st == NM_EMIT_OK);
++    GmemEmitResult out{};
++    nm_pm4_a740_get_pass_emit_stats(&out.stats);
++    if (res.word_count) out.words.assign(res.words, res.words + res.word_count);
++    if (res.ib2_word_count) out.ib2.assign(res.ib2_words, res.ib2_words + res.ib2_word_count);
++    nm_pm4_a740_result_free(&res);
++    return out;
++}
++
++void setup_att(NmRenderPassAttachmentDesc &a, uint64_t va, uint32_t w, uint32_t h, uint32_t layout) {
++    a.va = va;
++    a.width = w;
++    a.height = h;
++    a.pixel_format = NM_FMT_BGRA8_UNORM;
++    a.layout = layout;
++    a.load_action = NM_LOAD_ACTION_CLEAR;
++    a.store_action = NM_STORE_ACTION_STORE;
++    if (layout == NM_LAYOUT_UBWC_4) {
++        NmA740Ubwc4Layout u{};
++        assert(nm_a740_compute_ubwc4_layout(w, h, a.pixel_format, 1u, 1u, 1u, &u) == NM_EMIT_OK);
++        a.stride_bytes = u.pixel_pitch;
++        a.size_bytes = u.total_bo_bytes;
++        a.array_pitch_bytes = u.pixel_layer_size;
++    } else {
++        NmA740Tiled63Layout t{};
++        assert(nm_a740_compute_tiled63_layout(w, h, a.pixel_format, 1u, 1u, &t) == NM_EMIT_OK);
++        a.stride_bytes = t.pixel_pitch;
++        a.size_bytes = t.total_bo_bytes;
++        a.array_pitch_bytes = t.layer_size;
++    }
++}
++
++void test_m24b_a840_gmem_planner() {
++    // 0xFCC000 usable = 674 blocks x 0x6000 (24576 B = 6144 BGRA8 pixels per block).
++    assert(NM_A840_GMEM_USABLE_BYTES == 0x00FCC000u);
++    const uint32_t blocks = NM_A840_GMEM_USABLE_BYTES / 0x6000u;
++    assert(blocks == 674u);
++    // 2 full-height tiles would need bin_w >= 1696 -> aligned to 96 => 1728 pixels = 675 blocks,
++    // one block more than the 674-block GMEM aperture. The real planner therefore yields
++    // 3 tiles for one BGRA8 attachment (1632x2400) and 5 tiles for two BGRA8 attachments.
++    const uint64_t two_tile_blocks = (1728ULL * 2400ULL * 4ULL + 24575ULL) / 24576ULL;
++    assert(two_tile_blocks == 675ULL && two_tile_blocks > blocks);
++
++    for (uint32_t layout : {static_cast<uint32_t>(NM_LAYOUT_UBWC_4),
++                            static_cast<uint32_t>(NM_LAYOUT_TILED_6_3)}) {
++        const char *ln = layout == NM_LAYOUT_UBWC_4 ? "UBWC4" : "TILE6_3";
++        // Single color attachment: 3392x2400 BGRA8 -> 3 tiles, bin 1632x2400.
++        {
++            NmRenderPassBeginPayload rp{};
++            rp.render_mode = NM_RENDER_MODE_GMEM;
++            rp.color_count = 1u;
++            rp.sample_count = 1u;
++            rp.render_width = 3392u;
++            rp.render_height = 2400u;
++            setup_att(rp.colors[0], 0x0000000184000000ULL, 3392u, 2400u, layout);
++            NmA740GmemTilePlan plan{};
++            assert(nm_a740_plan_gmem_tiles_mrt_for_chip_ex(NM_ADRENO840_CHIP_ID, &rp, nullptr, 0u,
++                                                           nullptr, &plan) == NM_EMIT_OK);
++            assert(plan.total_tiles == 3u && plan.tile_count_x == 3u && plan.tile_count_y == 1u);
++            assert(plan.bin_w == 1632u && plan.bin_h == 2400u);
++            assert((plan.bin_w % NM_A840_TILE_ALIGN_W) == 0u && (plan.bin_h % NM_A840_TILE_ALIGN_H) == 0u);
++            assert(plan.color_count == 1u && plan.color_cpp[0] == 4u);
++            assert(plan.gmem_bytes_used <= NM_A840_GMEM_USABLE_BYTES);
++            std::printf("M24B-PLAN A840 %s 3392x2400 1-att: tiles=%u tx=%u ty=%u bin=%ux%u align=%ux%u "
++                        "gmem_bytes_used=0x%x <= 0xFCC000 (674 blocks)\n",
++                        ln, plan.total_tiles, plan.tile_count_x, plan.tile_count_y,
++                        plan.bin_w, plan.bin_h, NM_A840_TILE_ALIGN_W, NM_A840_TILE_ALIGN_H,
++                        plan.gmem_bytes_used);
++        }
++        // Dual color attachment (BGRA8 + BGRA8, 8 B/px): 5 tiles, bin 768x2400 (>4 boundary).
++        {
++            NmRenderPassBeginPayload rp{};
++            rp.render_mode = NM_RENDER_MODE_GMEM;
++            rp.color_count = 2u;
++            rp.sample_count = 1u;
++            rp.render_width = 3392u;
++            rp.render_height = 2400u;
++            setup_att(rp.colors[0], 0x0000000184000000ULL, 3392u, 2400u, layout);
++            setup_att(rp.colors[1], 0x00000001A4000000ULL, 3392u, 2400u, layout);
++            NmA740GmemTilePlan plan{};
++            assert(nm_a740_plan_gmem_tiles_mrt_for_chip_ex(NM_ADRENO840_CHIP_ID, &rp, nullptr, 0u,
++                                                           nullptr, &plan) == NM_EMIT_OK);
++            assert(plan.total_tiles == 5u && plan.tile_count_x == 5u && plan.tile_count_y == 1u);
++            assert(plan.bin_w == 768u && plan.bin_h == 2400u);
++            assert((plan.bin_w % NM_A840_TILE_ALIGN_W) == 0u && (plan.bin_h % NM_A840_TILE_ALIGN_H) == 0u);
++            assert(plan.color_count == 2u && plan.color_cpp[0] == 4u && plan.color_cpp[1] == 4u);
++            assert(plan.color_gmem_offset[0] == 0u && plan.color_gmem_offset[1] == 0x007E6000u);
++            assert(plan.gmem_bytes_used <= NM_A840_GMEM_USABLE_BYTES);
++            std::printf("M24B-PLAN A840 %s 3392x2400 2-att: tiles=%u tx=%u ty=%u bin=%ux%u "
++                        "gmem_bytes_used=0x%x <= 0xFCC000 (expected >4 => SYSMEM)\n",
++                        ln, plan.total_tiles, plan.tile_count_x, plan.tile_count_y,
++                        plan.bin_w, plan.bin_h, plan.gmem_bytes_used);
++        }
++    }
++    std::printf("PASS: M24-B A840 3392x2400 GMEM planner (3 tiles single-att 1632x2400, 5 tiles dual-att 768x2400, "
++                "96x32 aligned, <=0xFCC000; instruction's 2-tile premise disproved: 1728x2400 needs 675 > 674 blocks)\n");
++}
++
++void test_m24b_a840_gmem_clear_promote() {
++    const char *kEnv = "NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE";
++    const char *kOffFile = "/tmp/nm_a840_gmem_clear_promote_off";
++    ::unsetenv(kEnv);
++    assert(::access(kOffFile, F_OK) != 0);
++
++    // 1. Positive: A840 3392x2400 BGRA8 1-att CLEAR+STORE, 8 draws, UBWC4 & TILE6_3.
++    for (uint32_t layout : {static_cast<uint32_t>(NM_LAYOUT_UBWC_4),
++                            static_cast<uint32_t>(NM_LAYOUT_TILED_6_3)}) {
++        const char *ln = layout == NM_LAYOUT_UBWC_4 ? "UBWC4" : "TILE6_3";
++        auto r = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, layout,
++                                NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r.stats.gmem_emitted == 1u && r.stats.sysmem_emitted == 0u);
++        const uint32_t checked = check_a8xx_words(r.words, ln) + check_a8xx_words(r.ib2, ln);
++        assert(checked > 200u);
++        assert(count_ev7(r.words, CACHE_FLUSH7) == 0u && count_ev7(r.ib2, CACHE_FLUSH7) == 0u);
++        assert(count_ev7(r.words, CACHE_CLEAN) >= 1u);
++        assert(count_gmem_tile_markers(r.words) == 3u);
++        assert(count_pkt7(r.words, CP_INDIRECT_BUFFER) == 3u);
++        assert(count_pkt7(r.ib2, CP_DRAW_INDX_OFFSET) == 8u);
++        assert(r.words.size() == 1020u && r.ib2.size() == 313u);
++        assert(fnv1a_words(r.words) == (layout == NM_LAYOUT_UBWC_4 ? 0x56264b91fe254279ULL
++                                                                   : 0xcf8486ffa7a4f681ULL));
++        assert(fnv1a_words(r.ib2) == 0x5fb2c579ecae1926ULL);
++        std::printf("M24B-B %s 3392x2400 BGRA8 CLEAR+STORE 8draw: gmem=%llu sysmem=%llu tiles=3 "
++                    "ib1_words=%zu ib2_words=%zu tile_markers=3 ib_calls=3 ib2_draws=8 "
++                    "a8xx_regs_checked=%u cp_protect_hits=0 CACHE_FLUSH7=0 fnv(ib1)=0x%016llx\n",
++                    ln, (unsigned long long)r.stats.gmem_emitted, (unsigned long long)r.stats.sysmem_emitted,
++                    r.words.size(), r.ib2.size(), checked, (unsigned long long)fnv1a_words(r.words));
++        std::printf("PASS: M24-B A840 %s 3392x2400 CLEAR+STORE 8-draw stays in GMEM (3 tiles, complete IB1+IB2, 0 CP_PROTECT, 0 CACHE_FLUSH7)\n", ln);
++    }
++
++    // 2. Negative: LOAD+STORE (not clear) stays on the original SYSMEM policy, byte-identical.
++    for (uint32_t layout : {static_cast<uint32_t>(NM_LAYOUT_UBWC_4),
++                            static_cast<uint32_t>(NM_LAYOUT_TILED_6_3)}) {
++        auto r = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, layout,
++                                NM_LOAD_ACTION_LOAD, 8u, false);
++        assert(r.stats.gmem_emitted == 0u && r.stats.sysmem_emitted == 1u);
++        assert(count_gmem_tile_markers(r.words) == 0u && r.ib2.empty());
++        assert(r.words.size() == 944u);
++        const uint64_t load_golden = layout == NM_LAYOUT_UBWC_4 ? 0xcea87fd99f615587ULL
++                                                               : 0xcf5d3a65ba49d2c0ULL;
++        assert(fnv1a_words(r.words) == load_golden);
++        std::printf("PASS: M24-B A840 %s LOAD+STORE not promoted (SYSMEM, baseline hash 0x%016llx)\n",
++                    layout == NM_LAYOUT_UBWC_4 ? "UBWC4" : "TILE6_3", (unsigned long long)load_golden);
++    }
++
++    // 3. Negative: dual BGRA8 attachments (5 tiles > 4) -> SYSMEM, byte-identical.
++    {
++        auto r = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 2u, NM_LAYOUT_UBWC_4,
++                                NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r.stats.gmem_emitted == 0u && r.stats.sysmem_emitted == 1u);
++        assert(count_gmem_tile_markers(r.words) == 0u && r.ib2.empty());
++        assert(r.words.size() == 1035u && fnv1a_words(r.words) == 0xea60818114336e2fULL);
++        std::printf("PASS: M24-B A840 3392x2400 2-att (5 tiles > 4) CLEAR+STORE stays SYSMEM (baseline hash 0xea60818114336e2f)\n");
++    }
++
++    // 4. Negative: indirect draw excluded.
++    {
++        auto r = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                NM_LOAD_ACTION_CLEAR, 8u, true);
++        assert(r.stats.gmem_emitted == 0u && r.stats.sysmem_emitted == 1u);
++        assert(count_gmem_tile_markers(r.words) == 0u && r.ib2.empty());
++        assert(r.words.size() == 996u && fnv1a_words(r.words) == 0xa8bb3a3efb56f0ecULL);
++        std::printf("PASS: M24-B A840 indirect draw CLEAR+STORE not promoted (SYSMEM, baseline hash 0xa8bb3a3efb56f0ec)\n");
++    }
++
++    // 5. Draw-count boundary: <=2048 promoted, >2048 falls back to SYSMEM.
++    {
++        auto r2048 = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                    NM_LOAD_ACTION_CLEAR, 2048u, false);
++        assert(r2048.stats.gmem_emitted == 1u && r2048.stats.sysmem_emitted == 0u);
++        assert(r2048.words.size() == 1020u && r2048.ib2.size() == 8473u);
++        auto r2049 = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                    NM_LOAD_ACTION_CLEAR, 2049u, false);
++        assert(r2049.stats.gmem_emitted == 0u && r2049.stats.sysmem_emitted == 1u);
++        assert(count_gmem_tile_markers(r2049.words) == 0u && r2049.ib2.empty());
++        std::printf("PASS: M24-B A840 draw-count boundary: 2048 draws -> GMEM (ib2=%zu words), 2049 draws -> SYSMEM\n",
++                    r2048.ib2.size());
++    }
++
++    // 6. Rollback: NV envar =0 restores the exact pristine SYSMEM output; then re-enable.
++    {
++        ::setenv(kEnv, "0", 1);
++        auto r_off = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                    NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_off.stats.gmem_emitted == 0u && r_off.stats.sysmem_emitted == 1u);
++        assert(r_off.words.size() == 992u && fnv1a_words(r_off.words) == 0x103525ce5def396bULL);
++        ::setenv(kEnv, "false", 1);
++        auto r_false = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                      NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_false.stats.gmem_emitted == 0u && r_false.stats.sysmem_emitted == 1u);
++        assert(fnv1a_words(r_false.words) == 0x103525ce5def396bULL);
++        ::setenv(kEnv, "off", 1);
++        auto r_off2 = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_TILED_6_3,
++                                     NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_off2.stats.gmem_emitted == 0u && r_off2.stats.sysmem_emitted == 1u);
++        assert(r_off2.words.size() == 992u && fnv1a_words(r_off2.words) == 0x6c34e6b1e2d6f597ULL);
++        ::unsetenv(kEnv);
++        auto r_on = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                   NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_on.stats.gmem_emitted == 1u && r_on.stats.sysmem_emitted == 0u);
++        std::printf("PASS: M24-B A840 NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE=0/false/off rolls back to pristine SYSMEM output, unset re-enables GMEM\n");
++    }
++
++    // 7. Rollback file (/tmp/nm_a840_gmem_clear_promote_off) when the env var is unset.
++    {
++        ::unsetenv(kEnv);
++        assert(::access(kOffFile, F_OK) != 0);
++        FILE *f = std::fopen(kOffFile, "w");
++        assert(f != nullptr);
++        std::fputs("off\n", f);
++        std::fclose(f);
++        auto r_file = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                     NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_file.stats.gmem_emitted == 0u && r_file.stats.sysmem_emitted == 1u);
++        assert(r_file.words.size() == 992u && fnv1a_words(r_file.words) == 0x103525ce5def396bULL);
++        assert(std::remove(kOffFile) == 0);
++        auto r_back = emit_gmem_case(NM_ADRENO840_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                     NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r_back.stats.gmem_emitted == 1u && r_back.stats.sysmem_emitted == 0u);
++        std::printf("PASS: M24-B A840 /tmp/nm_a840_gmem_clear_promote_off fallback restores SYSMEM hash 0x103525ce5def396b, removal re-enables GMEM\n");
++    }
++
++    // 8. A740 / A750 behavior is byte-identical to the pristine 0031 baseline.
++    {
++        auto r740 = emit_gmem_case(NM_ADRENO740_CHIP_ID, 512u, 512u, 1u, NM_LAYOUT_UBWC_4,
++                                   NM_LOAD_ACTION_CLEAR, 2u, false);
++        assert(r740.stats.gmem_emitted == 1u && r740.stats.sysmem_emitted == 0u);
++        assert(r740.words.size() == 962u && fnv1a_words(r740.words) == 0x7663e3c7932505d5ULL);
++        auto r750 = emit_gmem_case(NM_ADRENO750_CHIP_ID, 512u, 512u, 1u, NM_LAYOUT_UBWC_4,
++                                   NM_LOAD_ACTION_CLEAR, 2u, false);
++        assert(r750.stats.sysmem_emitted == 1u && r750.stats.gmem_emitted == 0u);
++        assert(r750.words.size() == 951u && fnv1a_words(r750.words) == 0xa1d930f52d653699ULL);
++        auto r740big = emit_gmem_case(NM_ADRENO740_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                      NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r740big.stats.sysmem_emitted == 1u && r740big.words.size() == 955u &&
++               fnv1a_words(r740big.words) == 0x4bceb55f1a9c4f62ULL);
++        auto r750big = emit_gmem_case(NM_ADRENO750_CHIP_ID, 3392u, 2400u, 1u, NM_LAYOUT_UBWC_4,
++                                      NM_LOAD_ACTION_CLEAR, 8u, false);
++        assert(r750big.stats.sysmem_emitted == 1u && r750big.words.size() == 975u &&
++               fnv1a_words(r750big.words) == 0xf9a204174b2525c2ULL);
++        std::printf("PASS: M24-B A740/A750 behavior 0-change vs pristine 0031 (4 golden hashes: A740 0x7663e3c7932505d5 / 0x4bceb55f1a9c4f62, A750 0xa1d930f52d653699 / 0xf9a204174b2525c2)\n");
++    }
++}
++
++// ============================================================================
++// Main line C: opt-in A8XX LIGHT_REBIND_PSO three-mode tests
++// ============================================================================
++struct PktSummary {
++    int kind;       // 4 or 7
++    size_t at;
++    uint32_t op;    // PKT4 base reg or PKT7 opcode
++    uint32_t cnt;   // payload dwords
++};
++
++std::vector<PktSummary> decode_packets(const std::vector<uint32_t> &words) {
++    std::vector<PktSummary> out;
++    for (size_t i = 0; i < words.size();) {
++        const uint32_t hdr = words[i];
++        const uint32_t type = hdr >> 28u;
++        if (type == 4u) {
++            const uint32_t cnt = hdr & 0x7Fu;
++            assert(i + 1u + cnt <= words.size());
++            out.push_back({4, i, (hdr >> 8u) & 0x3FFFFu, cnt});
++            i += 1u + cnt;
++        } else if (type == 7u) {
++            const uint32_t cnt = hdr & 0x7FFFu;
++            assert(i + 1u + cnt <= words.size());
++            out.push_back({7, i, (hdr >> 16u) & 0x7Fu, cnt});
++            i += 1u + cnt;
++        } else if (type == 0u) {
++            ++i;
++        } else {
++            assert(false);
++        }
++    }
++    return out;
++}
++
++struct DrawInfo {
++    size_t first_draw = SIZE_MAX;
++    size_t second_draw = SIZE_MAX;
++    size_t gap_words = 0u;      // words strictly between end of draw0 and start of draw1
++    uint32_t gap_pkt4 = 0u;
++    uint32_t gap_crb = 0u;
++    uint32_t gap_other_pkt7 = 0u;
++};
++
++DrawInfo analyze_draws(const std::vector<uint32_t> &words) {
++    const auto pkts = decode_packets(words);
++    std::vector<size_t> draws;
++    for (const auto &p : pkts) {
++        if (p.kind == 7 && p.op == CP_DRAW_INDX_OFFSET) draws.push_back(p.at);
++    }
++    assert(draws.size() == 2u);
++    DrawInfo d{};
++    d.first_draw = draws[0];
++    d.second_draw = draws[1];
++    // Draw packet is always a 4-dword PKT7 (cnt==3).
++    assert(words[d.first_draw] >> 28u == 7u && (words[d.first_draw] & 0x7FFFu) == 3u);
++    const size_t gap_begin = d.first_draw + 4u;
++    assert(gap_begin <= d.second_draw);
++    d.gap_words = d.second_draw - gap_begin;
++    for (const auto &p : pkts) {
++        if (p.at < gap_begin || p.at >= d.second_draw) continue;
++        if (p.kind == 4) ++d.gap_pkt4;
++        else if (p.op == CP_CONTEXT_REG_BUNCH) ++d.gap_crb;
++        else ++d.gap_other_pkt7;
++    }
++    return d;
++}
++
++std::vector<uint32_t> build_rebind_words(bool second_bind, bool second_vb,
++                                         bool use_sds = false, uint64_t second_sds_va = 0ULL,
++                                         bool diff_pso = false) {
++    const uint64_t as_gen = 0xA840ULL;
++    const uint64_t vb_va = 0x000000010A001000ULL;
++    const uint64_t ubo0_va = 0x000000010A002000ULL;
++    const uint64_t ubo1_va = 0x000000010A003000ULL;
++    const uint64_t sds_va0 = 0x00000001A8000000ULL;
++    const uint64_t sds_va1 = second_sds_va ? second_sds_va : sds_va0;
++    auto push_pl = [](std::vector<uint8_t> &pl, const void *ptr, size_t n) -> uint32_t {
++        while (pl.size() % 8u != 0u) pl.push_back(0u);
++        const uint32_t off = static_cast<uint32_t>(pl.size());
++        pl.resize(off + n);
++        std::memcpy(pl.data() + off, ptr, n);
++        return off;
++    };
++    std::vector<NmResourceDescriptor> ress = {
++        make_res(1, NM_RES_SHADER_BINARY, 0x0000000108000000ULL, 4096u, as_gen),
++        make_res(2, NM_RES_SHADER_BINARY, 0x0000000108001000ULL, 4096u, as_gen),
++        make_res(3, NM_RES_TEXTURE_2D, 0x0000000109000000ULL, 64ULL * 64ULL * 4ULL, as_gen,
++                 NM_FMT_BGRA8_UNORM, 64u, 64u, 256u, NM_LAYOUT_LINEAR),
++        make_res(4, NM_RES_BUFFER, vb_va, 64u, as_gen),
++        make_res(5, NM_RES_BUFFER, ubo0_va, 64u, as_gen),
++        make_res(6, NM_RES_BUFFER, ubo1_va, 64u, as_gen),
++    };
++    NmRenderPassBeginPayload rp{};
++    rp.render_mode = NM_RENDER_MODE_SYSMEM;
++    rp.color_count = 1u;
++    rp.sample_count = 1u;
++    rp.render_width = 64u;
++    rp.render_height = 64u;
++    rp.colors[0].va = ress[2].gpu_addr.va;
++    rp.colors[0].size_bytes = ress[2].gpu_addr.size_bytes;
++    rp.colors[0].width = 64u;
++    rp.colors[0].height = 64u;
++    rp.colors[0].stride_bytes = 256u;
++    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++    rp.colors[0].layout = NM_LAYOUT_LINEAR;
++    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++
++    NmRenderPipelinePayload pso{};
++    pso.vs_va = ress[0].gpu_addr.va;
++    pso.fs_va = ress[1].gpu_addr.va;
++    pso.vs_constlen_vec4s = 4u;
++    pso.fs_constlen_vec4s = 4u;
++    pso.vs_instrlen = 1u;
++    pso.fs_instrlen = 1u;
++    pso.vs_full_regs = 4u;
++    pso.fs_full_regs = 4u;
++    pso.vs_half_regs = 2u;
++    pso.fs_half_regs = 2u;
++    pso.vs_branchstack = 1u;
++    pso.fs_branchstack = 1u;
++    pso.vpc_stride = 8u;
++    pso.pos_loc = 0u;
++    pso.psize_loc = 255u;
++    pso.vs_out_count = 1u;
++    pso.vs_out_reg[0] = 0u;
++    pso.vs_vpc_dst[0] = 0u;
++    pso.vfd_vertex_regid = 0u;
++    pso.vfd_instance_regid = 0xFCu;
++    pso.ps_ij_persp_pixel_regid = 0xFCu;
++    pso.sample_count = 1u;
++    pso.color_write_mask = 0xFu;
++    pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++    pso.ps_output_regid = 0u;
++    pso.fs_flags = 0u;
++    NmRenderPipelinePayload pso2 = pso;
++    pso2.fs_full_regs = 5u;
++
++    NmVertexInputPayload vi{};
++    vi.binding_count = 1u;
++    vi.attr_count = 2u;
++    vi.bindings[0].va = vb_va;
++    vi.bindings[0].size_bytes = 64u;
++    vi.bindings[0].stride = 16u;
++    vi.bindings[0].step_function = 0u;
++    vi.attrs[0] = {0u, 0u, NM_VTX_FMT_FLOAT3, 0u};
++    vi.attrs[1] = {0u, 12u, NM_VTX_FMT_FLOAT, 3u};
++
++    std::vector<uint8_t> pl;
++    const uint32_t rp_off = push_pl(pl, &rp, sizeof(rp));
++    const uint32_t pso_off = push_pl(pl, &pso, sizeof(pso));
++    const uint32_t pso2_off = push_pl(pl, &pso2, sizeof(pso2));
++    const uint32_t vi_off = push_pl(pl, &vi, sizeof(vi));
++
++    std::vector<NmCommandRecord> cmds;
++    std::vector<NmRelocEntry> rels;
++    auto add_cmd = [&](NmCommandRecord c, int res_idx0 = -1, int res_idx1 = -1) {
++        c.pass_id = 1u;
++        c.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        const uint32_t ci = static_cast<uint32_t>(cmds.size());
++        cmds.push_back(c);
++        if (res_idx0 >= 0) {
++            rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx0), 0u,
++                                        ress[static_cast<size_t>(res_idx0)].gpu_addr.va, 1u, 0u});
++        }
++        if (res_idx1 >= 0) {
++            rels.push_back(NmRelocEntry{ci, static_cast<uint32_t>(res_idx1), 0u,
++                                        ress[static_cast<size_t>(res_idx1)].gpu_addr.va, 1u, 0u});
++        }
++    };
++    {
++        NmCommandRecord bp{};
++        bp.opcode = NM_CMD_BEGIN_PASS;
++        bp.resource_start = 2u;
++        bp.resource_count = 1u;
++        bp.payload_offset = rp_off;
++        bp.payload_bytes = sizeof(rp);
++        bp.inline_args[0] = 1u;
++        bp.inline_args[1] = 1u;
++        add_cmd(bp, 2);
++    }
++    auto add_bind = [&](bool second) {
++        NmCommandRecord bind{};
++        bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++        bind.resource_start = 0u;
++        bind.resource_count = 2u;
++        bind.payload_offset = (second && diff_pso) ? pso2_off : pso_off;
++        bind.payload_bytes = sizeof(pso);
++        if (use_sds) {
++            bind.inline_args[2] = second ? sds_va1 : sds_va0;
++            bind.inline_args[3] = 64ULL;
++        }
++        add_cmd(bind, 0, 1);
++    };
++    auto add_vb = [&]() {
++        NmCommandRecord svb{};
++        svb.opcode = NM_CMD_SET_VERTEX_BUFFERS;
++        svb.payload_offset = vi_off;
++        svb.payload_bytes = sizeof(vi);
++        add_cmd(svb);
++    };
++    auto add_ubo = [&](uint32_t res_idx) {
++        NmCommandRecord ubo{};
++        ubo.opcode = NM_CMD_SET_SHADER_UBO;
++        ubo.resource_start = res_idx;
++        ubo.resource_count = 1u;
++        ubo.inline_args[0] = 4u;
++        ubo.inline_args[1] = 0u;
++        ubo.inline_args[2] = ress[res_idx].gpu_addr.va;
++        ubo.inline_args[3] = 16ULL;
++        add_cmd(ubo, static_cast<int>(res_idx));
++    };
++    auto add_draw = [&]() {
++        NmCommandRecord draw{};
++        draw.opcode = NM_CMD_DRAW_PRIMITIVES;
++        draw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++        draw.inline_args[1] = 0ULL | (3ULL << 32);
++        draw.inline_args[2] = 1ULL;
++        add_cmd(draw);
++    };
++    add_bind(false);
++    add_vb();
++    add_ubo(4u);
++    add_draw();
++    if (second_bind) add_bind(true);
++    if (second_vb) add_vb();
++    add_ubo(5u);
++    add_draw();
++    {
++        NmCommandRecord ep{};
++        ep.opcode = NM_CMD_END_PASS;
++        ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
++        ep.pass_id = 1u;
++        ep.inline_args[0] = 1u;
++        cmds.push_back(ep);
++    }
++    const auto bytes = build_batch(as_gen, cmds, ress, rels, {}, pl);
++    nm::pm4::IbLimits lim{};
++    lim.chip_id = NM_ADRENO840_CHIP_ID;
++    lim.max_dwords_per_ib = 65536u;
++    lim.emit_ib1_preamble = false;
++    nm::pm4::SegmentedBatch sb{};
++    assert(nm::pm4::emit_command_batch(bytes.data(), bytes.size(), as_gen, lim, sb) == NM_EMIT_OK);
++    return sb.words;
++}
++
++void set_env_value(const char *k, const char *v) {
++    if (v) ::setenv(k, v, 1);
++    else ::unsetenv(k);
++}
++
++void test_m24b_a8xx_light_rebind_three_modes() {
++    const char *kForce = "NATIVE_METAL_A8XX_FORCE_REBIND_PSO";
++    const char *kLight = "NATIVE_METAL_A8XX_LIGHT_REBIND_PSO";
++    set_env_value("NATIVE_METAL_A8XX_FS_STATE_PRE_UPD", nullptr);
++    set_env_value(kForce, nullptr);
++    set_env_value(kLight, nullptr);
++    set_env_value("NATIVE_METAL_A8XX_DRAW_WFI", nullptr);
++    set_env_value("NATIVE_METAL_A8XX_BINDLESS_WFI", nullptr);
++    // Defaults: LIGHT off, FORCE_REBIND on, FS_STATE_PRE_UPD off (M9.5 redlines).
++    assert(!nm::pm4::a8xx_light_rebind_pso_enabled());
++    assert(nm::pm4::a8xx_force_rebind_pso_enabled());
++    assert(!nm::pm4::a8xx_fs_state_pre_upd_enabled());
++
++    const uint32_t spu_reg = SP_UPDATE_CNTL(A8XX, .dword = 0u).reg;
++    const uint32_t pc_reg = PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 0u, .sideband_cnt = 0u).reg;
++    assert(spu_reg == 0xab1fu && pc_reg == 0x9b0cu);
++    const uint32_t spu_full = static_cast<uint32_t>(NM_PM4_PACK_A7_A8(true, SP_UPDATE_CNTL,
++        .vs_state = true, .hs_state = true, .ds_state = true, .gs_state = true,
++        .fs_state = true, .gfx_uav = true).value);
++    assert(spu_full == 0x1fu);
++    const uint32_t pc_zero = static_cast<uint32_t>(PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 0u, .sideband_cnt = 1u).value);
++    const uint32_t pc_attr2 = static_cast<uint32_t>(PC_VS_INPUT_CNTL(A8XX, .instr_cnt = 2u, .sideband_cnt = 1u).value);
++    assert(pc_zero == 0x40u && pc_attr2 == 0x42u);
++
++    // ---------- inline (eff_sds_va == 0) three modes ----------
++    set_env_value(kForce, nullptr);   // default FORCE_REBIND=1
++    set_env_value(kLight, nullptr);   // LIGHT off
++    const auto w_def = build_rebind_words(true, true);
++    const auto w_def_nobind = build_rebind_words(false, true);
++    const auto w_def_env1 = [&]() {
++        set_env_value(kForce, "1");
++        auto w = build_rebind_words(true, true);
++        set_env_value(kForce, nullptr);
++        return w;
++    }();
++    assert(w_def == w_def_env1);
++    assert(w_def.size() == 1031u && w_def_nobind.size() == 739u);
++    assert(fnv1a_words(w_def) == 0xef9dc908e21b544fULL);          // pristine 0031 / M9.5 baseline
++    assert(fnv1a_words(w_def_nobind) == 0x9b3de2ae6ad893c6ULL);
++    assert(count_pkt7(w_def, CP_CONTEXT_REG_BUNCH) == 12u);      // 4 bind CRBs x2 + 4 draw-side
++    assert(count_pkt7(w_def, CP_DRAW_INDX_OFFSET) == 2u);
++    assert(count_pkt7(w_def, CP_SET_DRAW_STATE) == 1u);
++    auto d_def = analyze_draws(w_def);
++    assert(d_def.gap_words == 298u && d_def.gap_crb == 4u && d_def.gap_pkt4 >= 30u &&
++           d_def.gap_other_pkt7 == 1u);
++    {
++        std::vector<uint32_t> v;
++        collect_reg_values(w_def, spu_reg, v);
++        assert(v.size() == 2u && v[0] == spu_full && v[1] == spu_full);
++        collect_reg_values(w_def, pc_reg, v);
++        assert(v.size() == 4u && v[0] == pc_zero && v[1] == pc_attr2 &&
++               v[2] == pc_zero && v[3] == pc_attr2);
++    }
++
++    // FORCE_REBIND=0: dedup path (exactly identical to a batch without a second bind).
++    set_env_value(kForce, "0");
++    set_env_value(kLight, nullptr);
++    const auto w_ded = build_rebind_words(true, true);
++    const auto w_ded_nobind = build_rebind_words(false, true);
++    assert(w_ded == w_ded_nobind);
++    assert(w_ded.size() == 739u && fnv1a_words(w_ded) == 0x9b3de2ae6ad893c6ULL);
++    assert(count_pkt7(w_ded, CP_CONTEXT_REG_BUNCH) == 8u);       // 4 bind CRBs + 4 draw-side
++    assert(count_pkt7(w_ded, CP_DRAW_INDX_OFFSET) == 2u);
++    auto d_ded = analyze_draws(w_ded);
++    assert(d_ded.gap_words == 6u && d_ded.gap_pkt4 == 0u && d_ded.gap_crb == 0u && d_ded.gap_other_pkt7 == 1u);
++    {
++        std::vector<uint32_t> v;
++        collect_reg_values(w_ded, spu_reg, v);
++        assert(v.size() == 1u && v[0] == spu_full);
++        collect_reg_values(w_ded, pc_reg, v);
++        assert(v.size() == 2u && v[0] == pc_zero && v[1] == pc_attr2);
++    }
++
++    // LIGHT_REBIND_PSO=1 (with default FORCE_REBIND=1 so ObjC still emits the re-bind).
++    set_env_value(kForce, nullptr);
++    set_env_value(kLight, "1");
++    assert(nm::pm4::a8xx_light_rebind_pso_enabled());
++    const auto w_light = build_rebind_words(true, true);
++    const auto w_light_nobind = build_rebind_words(false, true);
++    assert(w_light.size() == 743u && fnv1a_words(w_light) == 0x5132cfe2ff16e6edULL);
++    assert(w_light_nobind == w_ded && w_light_nobind.size() == 739u);
++    assert(w_light.size() == w_ded.size() + 4u);
++    assert(count_pkt7(w_light, CP_CONTEXT_REG_BUNCH) == count_pkt7(w_ded, CP_CONTEXT_REG_BUNCH)); // 8: no second-bind CRBs
++    assert(count_pkt7(w_light, CP_DRAW_INDX_OFFSET) == 2u);
++    assert(count_pkt7(w_light, CP_SET_DRAW_STATE) == count_pkt7(w_ded, CP_SET_DRAW_STATE));
++    const uint32_t light_regs_checked = check_a8xx_words(w_light, "M24B-LIGHT-inline");
++    assert(light_regs_checked > 200u);
++    assert(count_ev7(w_light, CACHE_FLUSH7) == 0u);
++    assert(count_pkt7(w_light, CP_CONTEXT_REG_BUNCH) == 8u);
++    assert(count_pkt7(w_light, CP_DRAW_INDX_OFFSET) == 2u);
++    assert(count_pkt7(w_light, CP_SET_DRAW_STATE) == count_pkt7(w_ded, CP_SET_DRAW_STATE));
++    auto d_light = analyze_draws(w_light);
++    assert(d_light.gap_words == 10u && d_light.gap_pkt4 == 2u &&
++           d_light.gap_crb == 0u && d_light.gap_other_pkt7 == 1u);
++    {
++        std::vector<uint32_t> v;
++        collect_reg_values(w_light, spu_reg, v);
++        assert(v.size() == 2u && v[0] == spu_full && v[1] == spu_full);
++        collect_reg_values(w_light, pc_reg, v);
++        assert(v.size() == 3u && v[0] == pc_zero && v[1] == pc_attr2 && v[2] == pc_attr2);
++        // The only gap PKT4 writes are SP_UPDATE_CNTL then PC_VS_INPUT_CNTL.
++        uint32_t last_spu = 0u, last_pc = 0u;
++        assert(last_reg_value(w_light, spu_reg, &last_spu) && last_spu == spu_full);
++        assert(last_reg_value(w_light, pc_reg, &last_pc) && last_pc == pc_attr2);
++        // Only one PKT7 between draws: the FS UBO load (CP_LOAD_STATE6_FRAG, cnt=5).
++        const auto pk = decode_packets(w_light);
++        for (const auto &p : pk) {
++            const size_t gap_begin = d_light.first_draw + 4u;
++            if (p.at < gap_begin || p.at >= d_light.second_draw) continue;
++            if (p.kind == 7) assert(p.op == CP_LOAD_STATE6_FRAG && p.cnt == 5u);
++        }
++    }
++    std::printf("M24B-C inline 3392-style same-PSO rebind IB1 dwords: default(FORCE=1)=%zu, "
++                "LIGHT=1=%zu, dedup(FORCE=0)=%zu; gap words between draws: %zu / %zu / %zu; "
++                "second-bind overhead vs dedup: %zu -> %zu (saved %zu, -%.1f%%)\n",
++                w_def.size(), w_light.size(), w_ded.size(),
++                d_def.gap_words, d_light.gap_words, d_ded.gap_words,
++                w_def.size() - w_ded.size(), w_light.size() - w_ded.size(),
++                (w_def.size() - w_light.size()),
++                100.0 * static_cast<double>(w_def.size() - w_light.size()) /
++                    static_cast<double>(w_def.size() - w_ded.size()));
++
++    // LIGHT=1 must not fire when the PSO payload differs -> full re-bind.
++    const auto w_light_diff = build_rebind_words(true, true, false, 0ULL, true);
++    assert(w_light_diff.size() == w_def.size());
++    assert(count_pkt7(w_light_diff, CP_CONTEXT_REG_BUNCH) == 12u);
++    assert(count_pkt7(w_light_diff, CP_DRAW_INDX_OFFSET) == 2u);
++    // LIGHT=0 explicitly -> default M9.5 output.
++    set_env_value(kLight, "0");
++    assert(!nm::pm4::a8xx_light_rebind_pso_enabled());
++    const auto w_default_explicit0 = build_rebind_words(true, true);
++    assert(w_default_explicit0 == w_def && fnv1a_words(w_default_explicit0) == 0xef9dc908e21b544fULL);
++
++    // ---------- per-PSO SDS path (eff_sds_va != 0) three modes ----------
++    set_env_value(kForce, nullptr);
++    set_env_value(kLight, nullptr);
++    const auto s_def = build_rebind_words(true, true, true);
++    const auto s_def_nobind = build_rebind_words(false, true, true);
++    assert(s_def.size() == 591u && s_def_nobind.size() == 521u);
++    assert(fnv1a_words(s_def) == 0x160b0e51e9af715fULL);          // pristine 0031 / M9.5 baseline
++    assert(fnv1a_words(s_def_nobind) == 0xdef5e8dbbf06915cULL);
++    assert(count_pkt7(s_def, CP_CONTEXT_REG_BUNCH) == 6u);       // 2 bind CRB#1 + 4 draw-side
++    assert(count_pkt7(s_def, CP_DRAW_INDX_OFFSET) == 2u);
++    assert(count_pkt7(s_def, CP_SET_DRAW_STATE) == 2u);           // group 0 once + draw-side
++    auto ds_def = analyze_draws(s_def);
++    assert(ds_def.gap_words == 76u && ds_def.gap_crb == 1u && ds_def.gap_pkt4 >= 10u &&
++           ds_def.gap_other_pkt7 == 1u);
++
++    set_env_value(kForce, "0");
++    const auto s_ded = build_rebind_words(true, true, true);
++    assert(s_ded.size() == 521u && fnv1a_words(s_ded) == 0xdef5e8dbbf06915cULL);
++    assert(count_pkt7(s_ded, CP_CONTEXT_REG_BUNCH) == 5u);
++    assert(count_pkt7(s_ded, CP_SET_DRAW_STATE) == 2u);
++    assert(count_pkt7(s_ded, CP_DRAW_INDX_OFFSET) == 2u);
++    auto ds_ded = analyze_draws(s_ded);
++    assert(ds_ded.gap_words == 6u && ds_ded.gap_pkt4 == 0u && ds_ded.gap_crb == 0u &&
++           ds_ded.gap_other_pkt7 == 1u);
++
++    set_env_value(kForce, nullptr);
++    set_env_value(kLight, "1");
++    const auto s_light = build_rebind_words(true, true, true);
++    const auto s_light_nobind = build_rebind_words(false, true, true);
++    assert(s_light.size() == 525u && fnv1a_words(s_light) == 0x6e3c89d955f1b823ULL);
++    assert(s_light_nobind == s_ded);
++    assert(s_light.size() == s_ded.size() + 4u);
++    assert(check_a8xx_words(s_light, "M24B-LIGHT-sds") > 50u);
++    assert(count_ev7(s_light, CACHE_FLUSH7) == 0u);
++    assert(count_pkt7(s_light, CP_CONTEXT_REG_BUNCH) == 5u);     // == dedup: no second-bind CRB#1
++    assert(count_pkt7(s_light, CP_SET_DRAW_STATE) == 2u);         // group 0 neither re-emitted nor disabled
++    assert(count_pkt7(s_light, CP_DRAW_INDX_OFFSET) == 2u);
++    auto ds_light = analyze_draws(s_light);
++    assert(ds_light.gap_words == 10u && ds_light.gap_pkt4 == 2u && ds_light.gap_crb == 0u &&
++           ds_light.gap_other_pkt7 == 1u);
++    {
++        std::vector<uint32_t> v;
++        collect_reg_values(s_light, spu_reg, v);
++        assert(v.size() == 2u && v[0] == spu_full && v[1] == spu_full);
++        collect_reg_values(s_light, pc_reg, v);
++        assert(v.size() == 3u && v[0] == pc_zero && v[1] == pc_attr2 && v[2] == pc_attr2);
++    }
++    // Changed SDS VA on the second bind -> not a light hit -> full dynamic re-emit + group0 enable.
++    const auto s_light_diff_sds = build_rebind_words(true, true, true, 0x00000001A8010000ULL);
++    assert(s_light_diff_sds.size() == 595u && s_light_diff_sds.size() > s_light.size() + 50u);
++    assert(count_pkt7(s_light_diff_sds, CP_CONTEXT_REG_BUNCH) == 6u);
++    assert(count_pkt7(s_light_diff_sds, CP_SET_DRAW_STATE) == 3u);
++    assert(count_pkt7(s_light_diff_sds, CP_DRAW_INDX_OFFSET) == 2u);
++
++    std::printf("M24B-C SDS same-PSO rebind IB1 dwords: default(FORCE=1)=%zu, LIGHT=1=%zu, "
++                "dedup(FORCE=0)=%zu; gap words: %zu / %zu / %zu; second-bind overhead vs dedup: "
++                "%zu -> %zu (saved %zu, -%.1f%%)\n",
++                s_def.size(), s_light.size(), s_ded.size(),
++                ds_def.gap_words, ds_light.gap_words, ds_ded.gap_words,
++                s_def.size() - s_ded.size(), s_light.size() - s_ded.size(),
++                (s_def.size() - s_light.size()),
++                100.0 * static_cast<double>(s_def.size() - s_light.size()) /
++                    static_cast<double>(s_def.size() - s_ded.size()));
++
++    // Precise same-PSO full-rebind overhead breakdown (decoded from the words above).
++    std::printf("M24B-C inline default extra vs dedup = %zu dwords = CRB#1 program config 25 "
++                "(SP_MODE_CNTL + SP_UPDATE_CNTL + 5 CONST_CONFIG + 5 CONFIG) + CRB#2 VS XS 23 + "
++                "CRB#3 FS XS 23 + CRB#4 VPC/linkage/sRGB/MRT 43 + 29 immutable PKT4 regs 58 + "
++                "12 dynamic PKT4 regs 24 + SP_REG_PROG_ID[0..3] 5 + VFD_CNTL_0..6 8 + "
++                "PC_VS_INPUT_CNTL 2 + SP_PS_OUTPUT_REG[0..7] 9 + per-MRT RB_MRT_CONTROL/BLEND+SP_MRT_BLEND 32 + "
++                "VPC LM_TRANSFER_DISABLE 5 + VPC VARYING_INTERP 9 + VPC VARYING_REPLACE 9 = 275 (full bind) + "
++                "following SET_VERTEX_BUFFERS re-emit 17 (VFD_CNTL_0 2 + PC_VS_INPUT_CNTL 2 + "
++                "VFD_VERTEX_BUFFER 5 + VFD_FETCH_INSTR 5 + VFD_DEST_CNTL 3) = 292; baseline FS UBO load "
++                "6 dwords is present in all three modes. LIGHT=1 replaces the 292 with SP_UPDATE_CNTL 2 + "
++                "PC_VS_INPUT_CNTL 2 = 4 dwords.\n",
++                w_def.size() - w_ded.size());
++    std::printf("M24B-C SDS default extra vs dedup = %zu dwords = CRB#1 program config 25 + "
++                "12 dynamic PKT4 regs 24 + VFD_CNTL_0 reset 2 + PC_VS_INPUT_CNTL(instr=0) 2 + "
++                "following SET_VERTEX_BUFFERS re-emit 17 = 70 (group 0 SDS is reused, never re-emitted); "
++                "LIGHT=1 replaces the 70 with 4 dwords (SP_UPDATE_CNTL 2 + PC_VS_INPUT_CNTL 2) and keeps "
++                "group 0 enabled.\n",
++                s_def.size() - s_ded.size());
++    std::printf("PASS: M24-B A8XX LIGHT_REBIND_PSO opt-in 3-mode PM4 tests "
++                "(default==M9.5 golden 0xef9dc908e21b544f/0x160b0e51e9af715f, light=4-dword refresh, "
++                "0 CP_PROTECT, 0 CACHE_FLUSH7)\n");
++
++    set_env_value(kForce, nullptr);
++    set_env_value(kLight, nullptr);
++}
++
++
++// ============================================================================
++// Main line A: PR #153 (1a15702) GMEM overlapping FB-fetch ordering audit on A840
++// ============================================================================
++struct FbFetchOut {
++    std::vector<uint32_t> words;
++    std::vector<uint32_t> ib2;
++    std::vector<uint32_t> sc_values;   // every GRAS_SC_CNTL value (chip-native address)
++    uint32_t sc_reg = 0u;
++};
++
++FbFetchOut emit_fbfetch_case(uint32_t chip, uint32_t prim, uint32_t count, uint32_t instances,
++                             uint32_t draw_opcode, bool fb_fetch_flag, bool raster_order,
++                             bool second_only_fetch = false) {
++    constexpr uint64_t as_gen = 99ULL;
++    const uint32_t W = 1024u, H = 1024u;
++    const uint32_t stride = W * 4u;
++    const uint64_t rt_sz = static_cast<uint64_t>(stride) * H;
++    std::vector<NmResourceDescriptor> ress = {
++        make_res(10, NM_RES_SHADER_BINARY, 0x0000000170000000ULL, 4096ULL, as_gen),
++        make_res(11, NM_RES_SHADER_BINARY, 0x0000000170010000ULL, 4096ULL, as_gen),
++        make_res(12, NM_RES_TEXTURE_2D, 0x0000000171000000ULL, rt_sz, as_gen,
++                 NM_FMT_BGRA8_UNORM, W, H, stride, NM_LAYOUT_LINEAR),
++    };
++    std::vector<NmCommandRecord> cmds;
++    std::vector<NmRelocEntry> rels;
++    std::vector<uint8_t> pl;
++    auto append_pod = [](std::vector<uint8_t> &dst, const auto &v) {
++        const auto *p = reinterpret_cast<const uint8_t *>(&v);
++        dst.insert(dst.end(), p, p + sizeof(v));
++    };
++    NmRenderPassBeginPayload rp{};
++    rp.color_count = 1u;
++    rp.render_width = W;
++    rp.render_height = H;
++    rp.sample_count = 1u;
++    rp.render_mode = NM_RENDER_MODE_GMEM;
++    rp.colors[0].va = ress[2].gpu_addr.va;
++    rp.colors[0].size_bytes = rt_sz;
++    rp.colors[0].width = W;
++    rp.colors[0].height = H;
++    rp.colors[0].stride_bytes = stride;
++    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++    rp.colors[0].layout = NM_LAYOUT_LINEAR;
++    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++
++    NmRenderPipelinePayload pso{};
++    pso.vs_va = ress[0].gpu_addr.va;
++    pso.fs_va = ress[1].gpu_addr.va;
++    pso.vs_constlen_vec4s = 4u;
++    pso.fs_constlen_vec4s = 4u;
++    pso.vs_instrlen = 2u;
++    pso.fs_instrlen = 2u;
++    pso.vs_full_regs = 2u;
++    pso.fs_full_regs = 2u;
++    pso.vpc_stride = 4u;
++    pso.pos_loc = 0u;
++    pso.psize_loc = 255u;
++    pso.vs_out_count = 1u;
++    pso.ps_ij_persp_pixel_regid = 0xFCu;
++    pso.sample_count = 1u;
++    pso.mrt0_format = NM_FMT_BGRA8_UNORM;
++    pso.color_write_mask = 0xFu;
++    pso.fs_flags = fb_fetch_flag ? (1u << 8u) : 0u;
++    pso.front_facing_cw = 1u;
++    pso.vfd_vertex_regid = 0xFCu;
++    pso.vfd_instance_regid = 0xFCu;
++    pso.ps_output_regid = 0u;
++
++    NmCommandRecord bp{};
++    bp.opcode = NM_CMD_BEGIN_PASS;
++    bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++    bp.pass_id = 1u;
++    bp.resource_start = 2u;
++    bp.resource_count = 1u;
++    bp.payload_offset = static_cast<uint32_t>(pl.size());
++    bp.payload_bytes = static_cast<uint32_t>(sizeof(rp));
++    bp.inline_args[0] = 1u;
++    bp.inline_args[1] = 1u;
++    bp.inline_args[2] = raster_order ? NM_BEGIN_PASS_FLAG_RASTER_ORDER_FEEDBACK : 0ULL;
++    append_pod(pl, rp);
++    cmds.push_back(bp);
++
++    // Two binds/draws separated by an inter-draw FB-fetch barrier (same as upstream
++    // test_nm02_gmem_ib2_outlining_and_guardrails). Only the first draw varies.
++    NmRenderPipelinePayload pso2 = pso;
++    if (second_only_fetch) pso2.fs_flags = fb_fetch_flag ? (1u << 8u) : 0u;
++    NmRenderPipelinePayload pso_first = pso;
++    if (second_only_fetch) { pso_first.fs_flags = 0u; }
++    for (int d = 0; d < 2; ++d) {
++        NmCommandRecord b{};
++        b.opcode = NM_CMD_BIND_RENDER_PIPELINE;
++        b.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        b.pass_id = 1u;
++        b.resource_start = 0u;
++        b.resource_count = 2u;
++        b.payload_offset = static_cast<uint32_t>(pl.size());
++        b.payload_bytes = static_cast<uint32_t>(sizeof(pso));
++        append_pod(pl, d == 0 ? pso_first : pso2);
++        cmds.push_back(b);
++
++        NmCommandRecord bar{};
++        bar.opcode = NM_CMD_BARRIER;
++        bar.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS |
++                    NM_CMD_FLAG_REQUIRES_CACHE_FLUSH |
++                    NM_CMD_FLAG_REQUIRES_CACHE_INVALIDATE;
++        bar.pass_id = 1u;
++        bar.inline_args[0] = 1ULL; // fb_fetch_only barrier
++        cmds.push_back(bar);
++
++        NmCommandRecord draw{};
++        draw.opcode = NM_CMD_DRAW_PRIMITIVES;
++        draw.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        draw.pass_id = 1u;
++        draw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
++        draw.inline_args[1] = 3ULL << 32;
++        draw.inline_args[2] = 1ULL;
++        cmds.push_back(draw);
++    }
++    {
++        NmCommandRecord ep{};
++        ep.opcode = NM_CMD_END_PASS;
++        ep.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
++        ep.pass_id = 1u;
++        ep.inline_args[0] = 1u;
++        cmds.push_back(ep);
++    }
++
++    // Vary the first draw (index 3) exactly like upstream fetch_order().
++    {
++        auto &draw = cmds.at(3);
++        assert(draw.opcode == NM_CMD_DRAW_PRIMITIVES);
++        if (draw_opcode == NM_CMD_DRAW_PRIMITIVES) {
++            draw.inline_args[0] = prim;
++            draw.inline_args[1] = static_cast<uint64_t>(count) << 32;
++            draw.inline_args[2] = instances;
++        } else {
++            ress.push_back(make_res(13, NM_RES_BUFFER, 0x0000000180000000ULL, 4096ULL, as_gen));
++            draw.opcode = draw_opcode;
++            draw.resource_start = 3u;
++            draw.resource_count = 1u;
++            draw.inline_args[0] = ress[3].gpu_addr.va;
++            if (draw_opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES) {
++                draw.inline_args[1] = prim | (static_cast<uint64_t>(NM_INDEX_TYPE_UINT16) << 32);
++                draw.inline_args[2] = count | (static_cast<uint64_t>(instances) << 32);
++                draw.inline_args[4] = 4096ULL;
++            } else {
++                assert(draw_opcode == NM_CMD_DRAW_PRIMITIVES_INDIRECT);
++                draw.inline_args[1] = prim | (1ULL << 32);
++                draw.inline_args[2] = 16ULL;
++            }
++        }
++    }
++    if (second_only_fetch) {
++        // Make sure only the second PSO reads FB (as upstream fetch=false variant).
++        NmRenderPipelinePayload ord{};
++        ord = pso_first;
++        ord.fs_flags = 0u;
++    }
++    const auto bytes = build_batch(as_gen, cmds, ress, rels, {}, pl);
++    nm::pm4::IbLimits lim{};
++    lim.max_dwords_per_ib = 65536u;
++    lim.enable_gmem_ib2 = true;
++    lim.chip_id = chip;
++    nm::pm4::SegmentedBatch b{};
++    assert(nm::pm4::emit_command_batch(bytes.data(), bytes.size(), as_gen, lim, b) == NM_EMIT_OK);
++    FbFetchOut out{};
++    out.words = b.words;
++    out.ib2 = b.ib2_words;
++    const auto gras_sc = NM_PM4_PACK_A7_A8(chip == NM_ADRENO840_CHIP_ID, GRAS_SC_CNTL,
++        .single_prim_mode = NO_FLUSH, .raster_mode = TYPE_TILED, .raster_direction = LR_TB,
++        .sequenced_thread_distribution = DIST_SCREEN_COORD, .ccusinglecachelinesize = 2);
++    out.sc_reg = gras_sc.reg;
++    collect_reg_values(out.words, out.sc_reg, out.sc_values);
++    return out;
++}
++
++uint32_t gras_sc_reg_for_chip(uint32_t chip) {
++    return chip == NM_ADRENO840_CHIP_ID ? 0x8230u : 0x80a0u;
++}
++
++uint32_t gras_sc_prim_mode(uint32_t chip, uint32_t raw) {
++    const auto base = NM_PM4_PACK_A7_A8(chip == NM_ADRENO840_CHIP_ID, GRAS_SC_CNTL,
++        .single_prim_mode = NO_FLUSH, .raster_mode = TYPE_TILED, .raster_direction = LR_TB,
++        .sequenced_thread_distribution = DIST_SCREEN_COORD, .ccusinglecachelinesize = 2);
++    const auto flush = NM_PM4_PACK_A7_A8(chip == NM_ADRENO840_CHIP_ID, GRAS_SC_CNTL,
++        .single_prim_mode = FLUSH_PER_OVERLAP_AND_OVERWRITE, .raster_mode = TYPE_TILED,
++        .raster_direction = LR_TB, .sequenced_thread_distribution = DIST_SCREEN_COORD,
++        .ccusinglecachelinesize = 2);
++    assert(base.reg == flush.reg && base.reg == gras_sc_reg_for_chip(chip));
++    const uint32_t b = raw ^ static_cast<uint32_t>(base.value);
++    const uint32_t f = static_cast<uint32_t>(flush.value) ^ static_cast<uint32_t>(base.value);
++    // single_prim_mode occupies 2 bits starting at bit 3: NO_FLUSH=0,
++    // FLUSH_PER_OVERLAP_AND_OVERWRITE=1 (A750/A8XX), FLUSH_PER_OVERLAP=3 (A740).
++    assert(f != 0u && (f & ~(3u << 3u)) == 0u);
++    assert((b & ~(3u << 3u)) == 0u);
++    return static_cast<uint32_t>((raw >> 3u) & 3u);
++}
++
++void test_m24b_a840_fbfetch_ordering_audit() {
++    // A840 uses the A8XX GRAS_SC_CNTL address 0x8230 (not the A7XX 0x80a0).
++    assert(gras_sc_reg_for_chip(NM_ADRENO840_CHIP_ID) == 0x8230u);
++    assert(gras_sc_reg_for_chip(NM_ADRENO740_CHIP_ID) == 0x80a0u);
++
++    // 1. A840 GMEM FB-fetch pass with overlapping multi-primitive FB-fetch draw:
++    //    PR #153's fb_overlap ordering is A740-only, so A840 must keep NO_FLUSH at 0x8230.
++    {
++        auto r = emit_fbfetch_case(NM_ADRENO840_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 768u, 1u,
++                                   NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(r.sc_reg == 0x8230u);
++        assert(!r.sc_values.empty());
++        const uint32_t last = r.sc_values.back();
++        std::printf("M24B-A A840 FB-fetch overlap(768 tri) GRAS_SC_CNTL writes=%zu last=0x%08x sc_reg=0x%x prim_mode=%u; "
++                    "ib1=%zu ib2=%zu\n", r.sc_values.size(), last, r.sc_reg, gras_sc_prim_mode(NM_ADRENO840_CHIP_ID, last),
++                    r.words.size(), r.ib2.size());
++        assert(gras_sc_prim_mode(NM_ADRENO840_CHIP_ID, last) == 0u);  // A840 unchanged (A740-only rule)
++        // No A7XX-only GRAS_SC_CNTL write and no other illegal/protected A8XX register.
++        std::vector<uint32_t> a7xx;
++        collect_reg_values(r.words, 0x80a0u, a7xx);
++        assert(a7xx.empty());
++        const uint32_t checked = check_a8xx_words(r.words, "M24B-A-FB-A840") + check_a8xx_words(r.ib2, "M24B-A-FB-A840-IB2");
++        assert(checked > 200u);
++        assert(count_ev7(r.words, CACHE_FLUSH7) == 0u && count_ev7(r.ib2, CACHE_FLUSH7) == 0u);
++        assert(!r.ib2.empty()); // stayed in multi-tile GMEM with IB2 body
++    }
++    // 2. A840 explicit RASTER_ORDER_FEEDBACK => A8XX GRAS_SC_CNTL at 0x8230 with mode 3
++    //    (FLUSH_PER_OVERLAP_AND_OVERWRITE), still no A7XX 0x80a0 write, 0 CP_PROTECT.
++    {
++        auto r = emit_fbfetch_case(NM_ADRENO840_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 768u, 1u,
++                                   NM_CMD_DRAW_PRIMITIVES, true, true);
++        assert(!r.sc_values.empty());
++        const uint32_t last = r.sc_values.back();
++        // A8XX uses FLUSH_PER_OVERLAP_AND_OVERWRITE (=1), NOT the A740 FLUSH_PER_OVERLAP (=3).
++        const auto rof_a8xx = NM_PM4_PACK_A7_A8(true, GRAS_SC_CNTL,
++            .single_prim_mode = FLUSH_PER_OVERLAP_AND_OVERWRITE, .raster_mode = TYPE_TILED,
++            .raster_direction = LR_TB, .sequenced_thread_distribution = DIST_SCREEN_COORD,
++            .ccusinglecachelinesize = 2);
++        assert(rof_a8xx.reg == 0x8230u && static_cast<uint32_t>(rof_a8xx.value) == 0x8u);
++        assert(last == static_cast<uint32_t>(rof_a8xx.value));
++        assert(gras_sc_prim_mode(NM_ADRENO840_CHIP_ID, last) == 1u);
++        std::vector<uint32_t> a7xx;
++        collect_reg_values(r.words, 0x80a0u, a7xx);
++        assert(a7xx.empty());
++        assert(check_a8xx_words(r.words, "M24B-A-ROF-A840") + check_a8xx_words(r.ib2, "M24B-A-ROF-A840-IB2") > 200u);
++        assert(count_ev7(r.words, CACHE_FLUSH7) == 0u && count_ev7(r.ib2, CACHE_FLUSH7) == 0u);
++        std::printf("M24B-A A840 explicit ROF FB-fetch GRAS_SC_CNTL(0x8230) writes=%zu last=0x%08x prim_mode=1 "
++                    "(FLUSH_PER_OVERLAP_AND_OVERWRITE, A8XX packing), A7XX 0x80a0 writes=0, CP_PROTECT=0, CACHE_FLUSH7=0\n",
++                    r.sc_values.size(), last);
++    }
++    // 3. Upstream PR #153 A740-only heuristic remains intact after the rebase.
++    {
++        auto r740_1tri = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 3u, 1u,
++                                           NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(r740_1tri.sc_reg == 0x80a0u && !r740_1tri.sc_values.empty());
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_1tri.sc_values.back()) == 0u);
++        auto r740_overlap = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 768u, 1u,
++                                              NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_overlap.sc_values.back()) == 3u);
++        auto r740_two_inst = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 3u, 2u,
++                                               NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_two_inst.sc_values.back()) == 3u);
++        auto r740_strip4 = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_STRIP, 4u, 1u,
++                                             NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_strip4.sc_values.back()) == 3u);
++        auto r740_line2 = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_LINE_LIST, 2u, 1u,
++                                            NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_line2.sc_values.back()) == 0u);
++        auto r740_point2 = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_POINT_LIST, 2u, 1u,
++                                             NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_point2.sc_values.back()) == 3u);
++        auto r740_idx1tri = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 3u, 1u,
++                                              NM_CMD_DRAW_INDEXED_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_idx1tri.sc_values.back()) == 0u);
++        auto r740_idx2tri = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 6u, 1u,
++                                              NM_CMD_DRAW_INDEXED_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_idx2tri.sc_values.back()) == 3u);
++        auto r740_ind = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 0u, 0u,
++                                          NM_CMD_DRAW_PRIMITIVES_INDIRECT, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_ind.sc_values.back()) == 3u);
++        auto r740_nofetch = emit_fbfetch_case(NM_ADRENO740_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 768u, 1u,
++                                              NM_CMD_DRAW_PRIMITIVES, true, false, true);
++        assert(gras_sc_prim_mode(NM_ADRENO740_CHIP_ID, r740_nofetch.sc_values.back()) == 0u);
++        auto r750_overlap = emit_fbfetch_case(NM_ADRENO750_CHIP_ID, NM_PRIM_TRIANGLE_LIST, 768u, 1u,
++                                              NM_CMD_DRAW_PRIMITIVES, true, false);
++        assert(gras_sc_prim_mode(NM_ADRENO750_CHIP_ID, r750_overlap.sc_values.back()) == 0u);
++        std::printf("PASS: M24-B PR#153 A740 fb_overlap heuristic intact (1tri=0, 768tri=3, 2inst=3, strip4=3, line2=0, point2=3, idx1tri=0, idx2tri=3, indirect=3, no-fetch=0, A750=0) at 0x80a0; A840 stays A740-only gated\n");
++    }
++    std::printf("PASS: M24-B 1a15702 A840 GMEM FB-fetch ordering audit (A8XX GRAS_SC_CNTL 0x8230 only, A7XX 0x80a0 writes=0, "
++                "explicit ROF uses FLUSH_PER_OVERLAP_AND_OVERWRITE (enum=1, packed 0x8) with A8XX packing, 0 CP_PROTECT, 0 CACHE_FLUSH7)\n");
++}
++
++} // namespace
++
++int main() {
++    test_m24b_a840_gmem_planner();
++    test_m24b_a840_gmem_clear_promote();
++    test_m24b_a8xx_light_rebind_three_modes();
++    test_m24b_a840_fbfetch_ordering_audit();
++    std::printf("PASS: pm4_a8xx_m24b_test (ASan/UBSan clean)\n");
++    return 0;
++}
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 5e8fdf1..e1e1c34 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -199,6 +199,10 @@ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_bindless_wfi", "NATIVE_METAL_A8XX_BINDLESS_WFI");
+     nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_force_rebind_pso", "NATIVE_METAL_A8XX_FORCE_REBIND_PSO");
+     nm_v2_apply_tmp_env_switch_value("/tmp/nm_a8xx_force_rebind_pso_off", "NATIVE_METAL_A8XX_FORCE_REBIND_PSO", "0");
++    // OPD2511 M24-B: A8XX opt-in light PSO re-bind experiment (default OFF), and the
++    // A840-only GMEM clear-promote emergency rollback file (default ON).
++    nm_v2_apply_tmp_env_switch("/tmp/nm_a8xx_light_rebind_pso_on", "NATIVE_METAL_A8XX_LIGHT_REBIND_PSO");
++    nm_v2_apply_tmp_env_switch_value("/tmp/nm_a840_gmem_clear_promote_off", "NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE", "0");
+ }
+ 
+ struct NMV2Lock {
+diff --git a/tools/run_cpp_tests.py b/tools/run_cpp_tests.py
+index 9d10fcf..9122ffc 100755
+--- a/tools/run_cpp_tests.py
++++ b/tools/run_cpp_tests.py
+@@ -777,11 +777,44 @@ def run_pm4_a8xx_m22b_tests(repo_root: Path) -> None:
+         subprocess.run([str(bin_path)], check=True)
+ 
+ 
++def run_pm4_a8xx_m24b_tests(repo_root: Path) -> None:
++    """OPD2511 M24-B: A840 GMEM clear-promote, LIGHT_REBIND_PSO 3-mode and PR#153 FB-fetch audit."""
++    pm4_dir = repo_root / "cpp/pm4-a740"
++    with tempfile.TemporaryDirectory() as td:
++        td_path = Path(td)
++        bin_path = td_path / "pm4_a8xx_m24b_test"
++        cmd = [
++            "g++",
++            "-std=c++20",
++            "-Wall",
++            "-Wextra",
++            "-Wno-missing-field-initializers",
++            "-Werror",
++            "-fsanitize=address,undefined",
++            "-fno-omit-frame-pointer",
++            f"-I{repo_root / 'schema/include'}",
++            f"-I{pm4_dir / 'include'}",
++            f"-I{pm4_dir / 'third_party/mesa-registers/generated'}",
++            str(pm4_dir / "src/ib_writer.cpp"),
++            str(pm4_dir / "src/emitter.cpp"),
++            str(pm4_dir / "src/sysmem_3d.cpp"),
++            str(pm4_dir / "src/gmem_a740.cpp"),
++            str(pm4_dir / "src/ubwc_a740.cpp"),
++            str(pm4_dir / "src/descriptors_a740.cpp"),
++            str(pm4_dir / "tests/pm4_a8xx_m24b_test.cpp"),
++            "-o",
++            str(bin_path),
++        ]
++        subprocess.run(cmd, check=True)
++        subprocess.run([str(bin_path)], check=True)
++
++
+ def main() -> int:
+     repo_root = Path(__file__).resolve().parents[1]
+     run_pm4_a740_tests(repo_root)
+     run_pm4_a8xx_tests(repo_root)
+     run_pm4_a8xx_m22b_tests(repo_root)
++    run_pm4_a8xx_m24b_tests(repo_root)
+     run_compiler_shim_tests(repo_root)
+     return 0
+ 

@@ -63,11 +63,11 @@ jobs:
           git -C ws/UniXNU-iceland checkout 4600ec2 || true
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
-      - name: Pin NativeMetal 19d7e70 baseline and apply rebased Adreno 840 M22b patches
+      - name: Pin NativeMetal 46e522aa baseline and apply rebased Adreno 840 M24b patches
         run: |
           NM="ws/UniXNU/drivers/NativeMetal"
           # Pure-text + pure-LF guard: binary or CRLF diffs must never be applied in CI or published.
-          for P in 0029-a840-m22b-on-19d7e70.patch 0030-a840-m22b-smooth-opts.patch; do
+          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
               echo "ERROR: binary patch forbidden under patches/native-metal: $P"; exit 1
@@ -76,13 +76,13 @@ jobs:
               echo "ERROR: $P must be pure LF"; exit 1
             fi
           done
-          # Pin the NativeMetal tree to the exact upstream 19d7e70 baseline.
-          if [ "$(git -C "$NM" rev-parse HEAD)" != "19d7e705ad716b3659908a7bc2eb7536de0b65e0" ]; then
-            git -C "$NM" fetch --depth 1 origin 19d7e705ad716b3659908a7bc2eb7536de0b65e0 || git -C "$NM" fetch --depth 100 origin
-            git -C "$NM" checkout --detach 19d7e705ad716b3659908a7bc2eb7536de0b65e0
+          # Pin the NativeMetal tree to the exact upstream 46e522aa (PR #153) baseline.
+          if [ "$(git -C "$NM" rev-parse HEAD)" != "46e522aa14d1ee44737b507b442fb0204e431352" ]; then
+            git -C "$NM" fetch --depth 1 origin 46e522aa14d1ee44737b507b442fb0204e431352 || git -C "$NM" fetch --depth 100 origin
+            git -C "$NM" checkout --detach 46e522aa14d1ee44737b507b442fb0204e431352
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
-          for P in 0029-a840-m22b-on-19d7e70.patch 0030-a840-m22b-smooth-opts.patch; do
+          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             git -C "$NM" apply --check "$PATCH"
             git -C "$NM" apply "$PATCH"
