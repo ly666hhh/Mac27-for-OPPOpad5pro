@@ -1,5 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index e1e1c34..05363ba 100644
+index e1e1c34..af0cbad 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -205,6 +205,27 @@ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
@@ -16,10 +16,10 @@ index e1e1c34..05363ba 100644
 +    }();
 +    if (sEnvOff) return NO;
 +    static std::atomic<BOOL> sOn{YES};
-+    static std::atomic<int64_t> sLastNs{0};
-+    const int64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-+    int64_t last = sLastNs.load(std::memory_order_relaxed);
-+    if (nowNs - last >= 1000000000LL &&
++    static std::atomic<uint64_t> sLastNs{0};
++    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    uint64_t last = sLastNs.load(std::memory_order_relaxed);
++    if (nowNs >= last && nowNs - last >= 1000000000ULL &&
 +        sLastNs.compare_exchange_strong(last, nowNs, std::memory_order_relaxed)) {
 +        sOn.store(access("/tmp/nm_disable_declared_barrier", F_OK) == 0 ? NO : YES,
 +                  std::memory_order_relaxed);
@@ -146,12 +146,12 @@ index e1e1c34..05363ba 100644
          }();
 -        if (!sDisableLoadingPace && !nm_v2_is_window_server_proc()) {
 +        static std::atomic<BOOL> sLoadingPaceTmpOn{NO};
-+        static std::atomic<int64_t> sLoadingPaceTmpCheckNs{0};
++        static std::atomic<uint64_t> sLoadingPaceTmpCheckNs{0};
 +        auto loadingPaceEnabled = [&]() -> BOOL {
 +            if (sEnableLoadingPaceEnv) return YES;
-+            const int64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-+            int64_t prevNs = sLoadingPaceTmpCheckNs.load(std::memory_order_relaxed);
-+            if (nowNs - prevNs >= 1000000000LL &&
++            const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            uint64_t prevNs = sLoadingPaceTmpCheckNs.load(std::memory_order_relaxed);
++            if (nowNs >= prevNs && nowNs - prevNs >= 1000000000ULL &&
 +                sLoadingPaceTmpCheckNs.compare_exchange_strong(prevNs, nowNs, std::memory_order_relaxed)) {
 +                sLoadingPaceTmpOn.store(access("/tmp/nm_enable_loading_pace", F_OK) == 0 ? YES : NO,
 +                                        std::memory_order_relaxed);
