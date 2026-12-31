@@ -1,0 +1,400 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index dcc64a5..f5458eb 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -45,7 +45,19 @@ void count_fast_sync_inv7(NmBarrierOrigin origin);
+ // Entry encoding: base = e & 0x3ffff, mask_len = (e >> 18) & 0x1fff; protected inclusive range
+ // [base, base + mask_len]. CP_PROTECT blocks every write to such registers (test17 prot=0x600e04
+ // = UCHE_CACHE_WAYS 0x0e04). A8XX emitters drop these writes; kernel initializes them via MMIO.
++// 8 KiB compile-time bitmap covering all 16-bit PM4 register offsets (0x0000..0xFFFF)
++// so hot-path A8XX filtering runs in O(1) L1 cache instead of scanning 54 entries per write.
++struct A8xxCpProtectLow64k {
++    uint64_t words[1024];
++};
++extern const A8xxCpProtectLow64k kA8xxCpProtectLow64k;
+ [[nodiscard]] bool a8xx_reg_cp_protected(uint32_t reg);
++[[nodiscard]] NM_PM4_ALWAYS_INLINE bool a8xx_reg_cp_protected_fast(uint32_t reg) {
++    if (__builtin_expect(reg < 0x10000u, 1)) {
++        return ((kA8xxCpProtectLow64k.words[reg >> 6u] >> (reg & 63u)) & 1ULL) != 0ULL;
++    }
++    return a8xx_reg_cp_protected(reg);
++}
+ 
+ struct IbLimits {
+     uint32_t max_dwords_per_ib = 16384;
+@@ -377,13 +389,19 @@ public:
+         if (is_a8xx()) {
+             bool any_blocked = false;
+             for (uint32_t i = 0; i < count; ++i) {
+-                if (a8xx_reg_cp_protected(reg + i)) { any_blocked = true; break; }
++                if (__builtin_expect(a8xx_reg_cp_protected_fast(reg + i), 0)) { any_blocked = true; break; }
+             }
+             if (any_blocked) {
+                 for (uint32_t i = 0; i < count; ++i) {
+-                    if (a8xx_reg_cp_protected(reg + i)) continue;
+-                    const NmEmitStatus st = emit_pkt4(reg + i, values + i, 1u);
++                    const uint32_t r = reg + i;
++                    if (r > 0xFFFFu) return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
++                    if (a8xx_reg_cp_protected_fast(r)) continue;
++                    break_sds_coalesce();
++                    const NmEmitStatus st = claim_ib1_words(2u);
+                     if (__builtin_expect(st != NM_EMIT_OK, 0)) return st;
++                    uint32_t *dst = alloc_words(2u);
++                    dst[0] = pm4_pkt4_hdr(static_cast<uint16_t>(r), 1u);
++                    dst[1] = values[i];
+                 }
+                 return NM_EMIT_OK;
+             }
+@@ -401,7 +419,7 @@ public:
+             return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+         }
+         // OPD2511 M2.1: skip CP_PROTECT-covered static/non-context register writes on A8XX only.
+-        if (is_a8xx() && a8xx_reg_cp_protected(reg.reg)) {
++        if (is_a8xx() && __builtin_expect(a8xx_reg_cp_protected_fast(reg.reg), 0)) {
+             return NM_EMIT_OK;
+         }
+         break_sds_coalesce();
+@@ -417,7 +435,7 @@ public:
+             return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+         }
+         // OPD2511 M2.1: skip CP_PROTECT-covered 64-bit register pairs on A8XX only.
+-        if (is_a8xx() && (a8xx_reg_cp_protected(reg_lo.reg) || a8xx_reg_cp_protected(reg_lo.reg + 1u))) {
++        if (is_a8xx() && __builtin_expect(a8xx_reg_cp_protected_fast(reg_lo.reg) || a8xx_reg_cp_protected_fast(reg_lo.reg + 1u), 0)) {
+             return NM_EMIT_OK;
+         }
+         break_sds_coalesce();
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index b3634f0..cd2324e 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1480,6 +1480,14 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                             const IbLimits &limits,
+                                             NmPm4DirectRingTarget *direct_ring,
+                                             SegmentedBatch &out) {
++    int8_t a840_gmem_clear_promote_cache = -1;
++    auto a840_gmem_clear_promote_for_batch = [&]() -> bool {
++        if (__builtin_expect(a840_gmem_clear_promote_cache < 0, 0)) {
++            a840_gmem_clear_promote_cache = a840_gmem_clear_promote_enabled() ? 1 : 0;
++        }
++        return a840_gmem_clear_promote_cache != 0;
++    };
++
+     NmEmitStatus st = NM_EMIT_OK;
+     // OPD2511 M9.2: reset before each batch so failure diagnostics always name this emit's site.
+     nm::pm4::emit_fail_reset();
+@@ -5005,10 +5013,10 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                 // back to SYSMEM before the late gate is ever reached.
+                                 const bool a840_gmem_clear_promote_early =
+                                     limits.chip_id == NM_ADRENO840_CHIP_ID &&
+-                                    a840_gmem_clear_promote_enabled() &&
+                                     any_att && a840_all_persistent_att_ok &&
+                                     any_clear && !any_load && !has_indirect_draw &&
+-                                    plan.total_tiles <= 4u && early_draw_count <= 2048u;
++                                    plan.total_tiles <= 4u && early_draw_count <= 2048u &&
++                                    a840_gmem_clear_promote_for_batch();
+                                 const bool has_transient_depth =
+                                     rp.has_depth_stencil &&
+                                     rp.depth_stencil.load_action != NM_LOAD_ACTION_LOAD &&
+@@ -6692,11 +6700,11 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                             }
+                             const bool a840_gmem_clear_promote_ok =
+                                 limits.chip_id == NM_ADRENO840_CHIP_ID &&
+-                                a840_gmem_clear_promote_enabled() &&
+                                 post_any_clear && !post_any_load && !a840_any_stencil_load &&
+                                 gmem_active_tiles <= 4u &&
+                                 !pass_has_indirect_draw &&
+-                                pass_draw_count <= 2048u;
++                                pass_draw_count <= 2048u &&
++                                a840_gmem_clear_promote_for_batch();
+                             all_persistent_tiled63_1x = any_att && ok && (gmem_active_tiles > 1u);
+                             if (all_persistent_tiled63_1x &&
+                                 ((vsc_eligible_base && vsc_gmem_tiled_1x_enabled() && pass_draw_count >= 4u) ||
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index d8be276..baefc8d 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -12,22 +12,57 @@
+ 
+ namespace nm::pm4 {
+ 
++namespace {
++// IcelandA840Protect[54] verbatim from IcelandA840HwInit.h (CP_PROTECT_GLOBAL values).
++constexpr uint32_t kIcelandA840Protect[54] = {
++    0x0e6c0008u, 0x022c03b4u, 0x807c0440u, 0x017c0580u, 0x847c05e0u, 0x0014074au,
++    0x006c0759u, 0x80280775u, 0x00000789u, 0x004c078cu, 0x80a40800u, 0x82bc0837u,
++    0x032408e7u, 0x830c08ecu, 0x894009b1u, 0x80200c07u, 0x00040ce0u, 0x00000df0u,
++    0x80000df1u, 0x80000e01u, 0xfffc0e03u, 0x83143c00u, 0x00e43cc6u, 0xfffc3d00u,
++    0x87fc8600u, 0x83fc8e00u, 0x00008f00u, 0x86f88f01u, 0x87fc9600u, 0x0b94981au,
++    0x87fc9e00u, 0x87fca600u, 0x8000a82eu, 0x8000ae00u, 0x8010ae02u, 0x8018ae08u,
++    0x82fcae10u, 0x00bcaed0u, 0x89fcaf00u, 0xfffcb600u, 0xfffcdc00u, 0x7ffcfc00u,
++    0x80fd8400u, 0x04fd8440u, 0xfffd8580u, 0xfffdb400u, 0x91ddf400u, 0x141df878u,
++    0x8ca5f930u, 0xfffdfd80u, 0x81fe7800u, 0x0e167880u, 0x80267882u, 0x80027c06u,
++};
++
++constexpr A8xxCpProtectLow64k build_a8xx_cp_protect_low64k() {
++    A8xxCpProtectLow64k tbl{};
++    for (uint32_t e : kIcelandA840Protect) {
++        const uint32_t base = e & 0x3FFFFu;
++        const uint32_t mask_len = (e >> 18u) & 0x1FFFu;
++        if (base >= 0x10000u) continue;
++        const uint32_t last = (base + mask_len < 0xFFFFu) ? (base + mask_len) : 0xFFFFu;
++        const uint32_t w0 = base >> 6u;
++        const uint32_t w1 = last >> 6u;
++        const uint32_t b0 = base & 63u;
++        const uint32_t b1 = last & 63u;
++        if (w0 == w1) {
++            const uint64_t hi = (b1 == 63u) ? ~0ULL : ((1ULL << (b1 + 1u)) - 1ULL);
++            tbl.words[w0] |= hi & (~0ULL << b0);
++        } else {
++            tbl.words[w0] |= (~0ULL << b0);
++            for (uint32_t w = w0 + 1u; w < w1; ++w) {
++                tbl.words[w] = ~0ULL;
++            }
++            const uint64_t hi = (b1 == 63u) ? ~0ULL : ((1ULL << (b1 + 1u)) - 1ULL);
++            tbl.words[w1] |= hi;
++        }
++    }
++    return tbl;
++}
++} // namespace
++
++constinit const A8xxCpProtectLow64k kA8xxCpProtectLow64k = build_a8xx_cp_protect_low64k();
++
+ bool a8xx_reg_cp_protected(uint32_t reg) {
+-    // IcelandA840Protect[54] verbatim from IcelandA840HwInit.h (CP_PROTECT_GLOBAL values).
+-    static const uint32_t kIcelandA840Protect[54] = {
+-        0x0e6c0008u, 0x022c03b4u, 0x807c0440u, 0x017c0580u, 0x847c05e0u, 0x0014074au,
+-        0x006c0759u, 0x80280775u, 0x00000789u, 0x004c078cu, 0x80a40800u, 0x82bc0837u,
+-        0x032408e7u, 0x830c08ecu, 0x894009b1u, 0x80200c07u, 0x00040ce0u, 0x00000df0u,
+-        0x80000df1u, 0x80000e01u, 0xfffc0e03u, 0x83143c00u, 0x00e43cc6u, 0xfffc3d00u,
+-        0x87fc8600u, 0x83fc8e00u, 0x00008f00u, 0x86f88f01u, 0x87fc9600u, 0x0b94981au,
+-        0x87fc9e00u, 0x87fca600u, 0x8000a82eu, 0x8000ae00u, 0x8010ae02u, 0x8018ae08u,
+-        0x82fcae10u, 0x00bcaed0u, 0x89fcaf00u, 0xfffcb600u, 0xfffcdc00u, 0x7ffcfc00u,
+-        0x80fd8400u, 0x04fd8440u, 0xfffd8580u, 0xfffdb400u, 0x91ddf400u, 0x141df878u,
+-        0x8ca5f930u, 0xfffdfd80u, 0x81fe7800u, 0x0e167880u, 0x80267882u, 0x80027c06u,
+-    };
++    if (__builtin_expect(reg < 0x10000u, 1)) {
++        return ((kA8xxCpProtectLow64k.words[reg >> 6u] >> (reg & 63u)) & 1ULL) != 0ULL;
++    }
+     for (uint32_t e : kIcelandA840Protect) {
+         const uint32_t base = e & 0x3FFFFu;
+         const uint32_t mask_len = (e >> 18u) & 0x1FFFu;
++        if (base + mask_len < 0x10000u) continue;
+         if (reg >= base && reg <= base + mask_len) return true;
+     }
+     return false;
+@@ -911,35 +946,93 @@ void IbWriter::set_graphics_bindless(uint32_t slot, uint64_t va, const NmResourc
+ // `emit_pkt7` and `emit_raw_words` are inlined in `ib_writer.hpp` so constant opcodes fold at compile time.
+ 
+ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t> *reg_vals, size_t count) {
+-    if (!reg_vals || count == 0 || count * 2 > 0x3FFFu) {
++    if (__builtin_expect(!reg_vals || count == 0 || count * 2 > 0x3FFFu, 0)) {
+         return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+     }
+-    if (!segment_open_ || batch_.segments.empty()) {
++    if (__builtin_expect(!segment_open_ || batch_.segments.empty(), 0)) {
+         return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+     }
+-    // OPD2511 M2.1: on A8XX skip pairs whose register is covered by IcelandA840Protect[].
+-    size_t kept_count = count;
+-    if (is_a8xx()) {
+-        kept_count = 0;
++    auto &seg = batch_.segments.back();
++    if (!is_a8xx()) {
++        const uint32_t total_dwords = 1u + static_cast<uint32_t>(count * 2u);
++        if (__builtin_expect(segment_bo_dwords(static_cast<uint64_t>(seg.word_count) + total_dwords,
++                                               current_segment_ib2_dwords_) > limits_.max_dwords_per_ib, 0)) {
++            return NM_EMIT_ERR_OUT_OF_CAPACITY;
++        }
+         for (size_t i = 0; i < count; ++i) {
+-            if (!a8xx_reg_cp_protected(reg_vals[i].first)) ++kept_count;
++            const uint32_t reg = reg_vals[i].first;
++            // A6xx/A7xx CP_CONTEXT_REG_BUNCH strictly forbids non-context & A2D registers:
++            // hardware context register banks are exclusively 0x8000..0xBFFF with bit 10 (0x0400) == 0.
++            if (__builtin_expect(reg < 0x8000u || reg >= 0xC000u || (reg & 0x0400u) != 0u, 0)) {
++                return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
++            }
+         }
+-        if (kept_count == 0) return NM_EMIT_OK;
++        const uint32_t hdr = pm4_pkt7_hdr(static_cast<uint8_t>(CP_CONTEXT_REG_BUNCH),
++                                          static_cast<uint16_t>(count * 2u));
++        break_sds_coalesce();
++        uint32_t *dst = alloc_words(total_dwords);
++        *dst++ = hdr;
++        static_assert(sizeof(std::pair<uint32_t, uint32_t>) == 8u, "pair<uint32_t,uint32_t> layout");
++        std::memcpy(dst, reg_vals, count * 2u * sizeof(uint32_t));
++        seg.word_count += total_dwords;
++        last_pkt_was_wfi_ = false;
++        return NM_EMIT_OK;
+     }
+-    const uint32_t total_dwords = 1u + static_cast<uint32_t>(kept_count * 2u);
+-    auto &seg = batch_.segments.back();
+-    if (segment_bo_dwords(static_cast<uint64_t>(seg.word_count) + total_dwords,
+-                          current_segment_ib2_dwords_) > limits_.max_dwords_per_ib) {
+-        return NM_EMIT_ERR_OUT_OF_CAPACITY;
++
++    // OPD2511 M27a7: single-pass O(1) bitmap filter + validation for A8XX (replaces 3x54 linear scans).
++    constexpr size_t kFastStackPairs = 128u;
++    if (__builtin_expect(count <= kFastStackPairs, 1)) {
++        uint32_t kept_words[kFastStackPairs * 2u];
++        size_t kept_count = 0;
++        bool invalid_reg = false;
++        for (size_t i = 0; i < count; ++i) {
++            const uint32_t reg = reg_vals[i].first;
++            if (__builtin_expect(a8xx_reg_cp_protected_fast(reg), 0)) continue;
++            if (__builtin_expect(reg < 0x8000u || reg >= 0xC000u || (reg & 0x0400u) != 0u, 0)) {
++                invalid_reg = true;
++            }
++            kept_words[kept_count * 2u] = reg;
++            kept_words[kept_count * 2u + 1u] = reg_vals[i].second;
++            ++kept_count;
++        }
++        if (__builtin_expect(kept_count == 0, 0)) return NM_EMIT_OK;
++        const uint32_t total_dwords = 1u + static_cast<uint32_t>(kept_count * 2u);
++        if (__builtin_expect(segment_bo_dwords(static_cast<uint64_t>(seg.word_count) + total_dwords,
++                                               current_segment_ib2_dwords_) > limits_.max_dwords_per_ib, 0)) {
++            return NM_EMIT_ERR_OUT_OF_CAPACITY;
++        }
++        if (__builtin_expect(invalid_reg, 0)) {
++            return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
++        }
++        const uint32_t hdr = pm4_pkt7_hdr(static_cast<uint8_t>(CP_CONTEXT_REG_BUNCH),
++                                          static_cast<uint16_t>(kept_count * 2u));
++        break_sds_coalesce();
++        uint32_t *dst = alloc_words(total_dwords);
++        *dst++ = hdr;
++        std::memcpy(dst, kept_words, kept_count * 2u * sizeof(uint32_t));
++        seg.word_count += total_dwords;
++        last_pkt_was_wfi_ = false;
++        return NM_EMIT_OK;
+     }
++
++    size_t kept_count = 0;
++    bool invalid_reg = false;
+     for (size_t i = 0; i < count; ++i) {
+         const uint32_t reg = reg_vals[i].first;
+-        if (is_a8xx() && a8xx_reg_cp_protected(reg)) continue;
+-        // A6xx/A7xx CP_CONTEXT_REG_BUNCH strictly forbids non-context & A2D registers:
+-        // hardware context register banks are exclusively 0x8000..0xBFFF with bit 10 (0x0400) == 0.
+-        if (reg < 0x8000u || reg >= 0xC000u || (reg & 0x0400u) != 0u) {
+-            return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
++        if (a8xx_reg_cp_protected_fast(reg)) continue;
++        if (__builtin_expect(reg < 0x8000u || reg >= 0xC000u || (reg & 0x0400u) != 0u, 0)) {
++            invalid_reg = true;
+         }
++        ++kept_count;
++    }
++    if (kept_count == 0) return NM_EMIT_OK;
++    const uint32_t total_dwords = 1u + static_cast<uint32_t>(kept_count * 2u);
++    if (__builtin_expect(segment_bo_dwords(static_cast<uint64_t>(seg.word_count) + total_dwords,
++                                           current_segment_ib2_dwords_) > limits_.max_dwords_per_ib, 0)) {
++        return NM_EMIT_ERR_OUT_OF_CAPACITY;
++    }
++    if (__builtin_expect(invalid_reg, 0)) {
++        return NM_EMIT_FAIL(NM_EMIT_ERR_INVALID_ARGUMENT);
+     }
+     const uint32_t hdr = pm4_pkt7_hdr(static_cast<uint8_t>(CP_CONTEXT_REG_BUNCH),
+                                       static_cast<uint16_t>(kept_count * 2u));
+@@ -947,8 +1040,9 @@ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t
+     uint32_t *dst = alloc_words(total_dwords);
+     *dst++ = hdr;
+     for (size_t i = 0; i < count; ++i) {
+-        if (is_a8xx() && a8xx_reg_cp_protected(reg_vals[i].first)) continue;
+-        *dst++ = reg_vals[i].first;
++        const uint32_t reg = reg_vals[i].first;
++        if (a8xx_reg_cp_protected_fast(reg)) continue;
++        *dst++ = reg;
+         *dst++ = reg_vals[i].second;
+     }
+     seg.word_count += total_dwords;
+diff --git a/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp b/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp
+index bb8e4a8..b92c312 100644
+--- a/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a8xx_m24b_test.cpp
+@@ -1480,6 +1480,78 @@ void test_m24b_a840_fbfetch_ordering_audit() {
+                 "explicit ROF uses FLUSH_PER_OVERLAP_AND_OVERWRITE (enum=1, packed 0x8) with A8XX packing, 0 CP_PROTECT, 0 CACHE_FLUSH7)\n");
+ }
+ 
++
++void test_m24b_a8xx_cp_protect_bitmap_and_bunch_parity() {
++    static const uint32_t kRef[54] = {
++        0x0e6c0008u, 0x022c03b4u, 0x807c0440u, 0x017c0580u, 0x847c05e0u, 0x0014074au,
++        0x006c0759u, 0x80280775u, 0x00000789u, 0x004c078cu, 0x80a40800u, 0x82bc0837u,
++        0x032408e7u, 0x830c08ecu, 0x894009b1u, 0x80200c07u, 0x00040ce0u, 0x00000df0u,
++        0x80000df1u, 0x80000e01u, 0xfffc0e03u, 0x83143c00u, 0x00e43cc6u, 0xfffc3d00u,
++        0x87fc8600u, 0x83fc8e00u, 0x00008f00u, 0x86f88f01u, 0x87fc9600u, 0x0b94981au,
++        0x87fc9e00u, 0x87fca600u, 0x8000a82eu, 0x8000ae00u, 0x8010ae02u, 0x8018ae08u,
++        0x82fcae10u, 0x00bcaed0u, 0x89fcaf00u, 0xfffcb600u, 0xfffcdc00u, 0x7ffcfc00u,
++        0x80fd8400u, 0x04fd8440u, 0xfffd8580u, 0xfffdb400u, 0x91ddf400u, 0x141df878u,
++        0x8ca5f930u, 0xfffdfd80u, 0x81fe7800u, 0x0e167880u, 0x80267882u, 0x80027c06u,
++    };
++    auto ref_prot = [&](uint32_t reg) -> bool {
++        for (uint32_t e : kRef) {
++            const uint32_t base = e & 0x3FFFFu;
++            const uint32_t mask_len = (e >> 18u) & 0x1FFFu;
++            if (reg >= base && reg <= base + mask_len) return true;
++        }
++        return false;
++    };
++    uint32_t prot_low = 0u, prot_hi = 0u;
++    for (uint32_t r = 0u; r <= 0x3FFFFu; ++r) {
++        const bool want = ref_prot(r);
++        assert(nm::pm4::a8xx_reg_cp_protected(r) == want);
++        assert(nm::pm4::a8xx_reg_cp_protected_fast(r) == want);
++        if (want) {
++            if (r < 0x10000u) ++prot_low; else ++prot_hi;
++        }
++    }
++    assert(!nm::pm4::a8xx_reg_cp_protected(0x40000u));
++    assert(!nm::pm4::a8xx_reg_cp_protected_fast(0x40000u));
++    assert(!nm::pm4::a8xx_reg_cp_protected(0xFFFFFFFFu));
++    assert(!nm::pm4::a8xx_reg_cp_protected_fast(0xFFFFFFFFu));
++
++    nm::pm4::IbLimits lim{};
++    lim.chip_id = NM_ADRENO840_CHIP_ID;
++    lim.emit_ib1_preamble = false;
++    lim.max_dwords_per_ib = 2048u;
++    nm::pm4::IbWriter w(lim);
++    assert(w.ensure_budget(1u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++
++    const uint32_t w0 = w.word_count();
++    assert(w.emit_context_reg_bunch({{0x8e00u, 1u}, {0x8e07u, 2u}, {0xae00u, 3u}}) == NM_EMIT_OK);
++    assert(w.word_count() == w0);
++
++    assert(w.emit_context_reg_bunch({{0x8e00u, 1u}, {0x8000u, 0x11u}, {0xae00u, 2u}, {0x8001u, 0x22u}}) == NM_EMIT_OK);
++    assert(w.word_count() == w0 + 5u);
++
++    std::vector<std::pair<uint32_t, uint32_t>> big;
++    big.reserve(200);
++    for (uint32_t i = 0; i < 200u; ++i) {
++        if ((i & 3u) == 0u) big.push_back({0x8e00u, i});
++        else big.push_back({0x8000u, i});
++    }
++    const uint32_t w1 = w.word_count();
++    assert(w.emit_context_reg_bunch(big) == NM_EMIT_OK);
++    assert(w.word_count() == w1 + 1u + 150u * 2u);
++
++    assert(w.emit_context_reg_bunch({{0x840Au, 0u}}) == NM_EMIT_ERR_INVALID_ARGUMENT);
++    assert(w.emit_context_reg_bunch({{0x0E00u, 0u}}) == NM_EMIT_ERR_INVALID_ARGUMENT);
++
++    nm::pm4::IbLimits tiny = lim;
++    tiny.max_dwords_per_ib = 2u;
++    nm::pm4::IbWriter wt(tiny);
++    assert(wt.ensure_budget(1u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++    assert(wt.emit_context_reg_bunch({{0x840Au, 0u}}) == NM_EMIT_ERR_OUT_OF_CAPACITY);
++
++    std::printf("PASS: M27a7 A8XX CP_PROTECT 262144-reg bitmap parity (low=%u hi=%u) + single-pass emit_context_reg_bunch\n",
++                prot_low, prot_hi);
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -1487,6 +1559,7 @@ int main() {
+     test_m24b_a840_gmem_clear_promote();
+     test_m24b_a8xx_light_rebind_three_modes();
+     test_m24b_a840_fbfetch_ordering_audit();
++    test_m24b_a8xx_cp_protect_bitmap_and_bunch_parity();
+     std::printf("PASS: pm4_a8xx_m24b_test (ASan/UBSan clean)\n");
+     return 0;
+ }

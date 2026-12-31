@@ -76,7 +76,7 @@ jobs:
         run: |
           NM="ws/UniXNU/drivers/NativeMetal"
           # Pure-text + pure-LF guard: binary or CRLF diffs must never be applied in CI or published.
-          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch; do
+          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch 0033-m27a7-a8xx-cp-protect-o1-bitmap-and-bunch-fastpath.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
               echo "ERROR: binary patch forbidden under patches/native-metal: $P"; exit 1
@@ -91,7 +91,7 @@ jobs:
             git -C "$NM" checkout --detach 46e522aa14d1ee44737b507b442fb0204e431352
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
-          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch; do
+          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch 0033-m27a7-a8xx-cp-protect-o1-bitmap-and-bunch-fastpath.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             git -C "$NM" apply --check "$PATCH"
             git -C "$NM" apply "$PATCH"
