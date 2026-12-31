@@ -1,0 +1,200 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index e1e1c34..05363ba 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -205,6 +205,27 @@ __attribute__((constructor)) static void nm_v2_apply_sip_tmp_switches(void) {
+     nm_v2_apply_tmp_env_switch_value("/tmp/nm_a840_gmem_clear_promote_off", "NATIVE_METAL_A840_GMEM_CLEAR_PROMOTE", "0");
+ }
+ 
++// OPD2511 M27a11: emergency opt-out for the 46e522aa serial-compute declared-buffer barrier
++// (`_pendingDeclaredBufferWrite`). Enabled by default for correctness; touch
++// /tmp/nm_disable_declared_barrier (or set NM_V2_DISABLE_DECLARED_BUFFER_BARRIER=1) to compare.
++static inline BOOL nm_v2_declared_buffer_barrier_enabled(void) {
++    static const bool sEnvOff = []() {
++        const char *e = getenv("NM_V2_DISABLE_DECLARED_BUFFER_BARRIER");
++        return e && e[0] != '\0' && e[0] != '0';
++    }();
++    if (sEnvOff) return NO;
++    static std::atomic<BOOL> sOn{YES};
++    static std::atomic<int64_t> sLastNs{0};
++    const int64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    int64_t last = sLastNs.load(std::memory_order_relaxed);
++    if (nowNs - last >= 1000000000LL &&
++        sLastNs.compare_exchange_strong(last, nowNs, std::memory_order_relaxed)) {
++        sOn.store(access("/tmp/nm_disable_declared_barrier", F_OK) == 0 ? NO : YES,
++                  std::memory_order_relaxed);
++    }
++    return sOn.load(std::memory_order_relaxed);
++}
++
+ struct NMV2Lock {
+     os_unfair_lock unfair;
+     std::atomic<uintptr_t> owner;
+@@ -516,6 +537,39 @@ static inline BOOL nm_v2_is_compositor_name(const char *prog) {
+                ? YES
+                : NO;
+ }
++// OPD2511 M27a11: Apple system UI processes (compositor, System Settings panes such as
++// GeneralSettings, Finder, Dock, Control Center, ...) are ordinary non-compositor Metal/CA
++// clients. On real Apple silicon they receive Apple3/Apple4 and CA triple-buffer latency;
++// gating those strictly on WindowServer left system UI extensions on the slow pingpong blur
++// fallback and 2-drawable scanout alternation.
++static inline BOOL nm_v2_is_apple_system_ui_proc(void) {
++    const char *prog = getprogname();
++    if (prog && prog[0]) {
++        static const char *const kUiProcs[] = {
++            "WindowServer", "backboardd", "loginwindow",
++            "GeneralSettings", "System Settings", "SystemSettings",
++            "Finder", "Dock", "ControlCenter", "NotificationCenter",
++            "SystemUIServer", "Spotlight", "WindowManager", "WallpaperAgent",
++            "StageManager", "MissionControl", "Siri",
++        };
++        for (size_t i = 0; i < sizeof(kUiProcs) / sizeof(kUiProcs[0]); ++i) {
++            if (strcmp(prog, kUiProcs[i]) == 0) return YES;
++        }
++    }
++    char exe[1024] = {};
++    uint32_t sz = (uint32_t)sizeof(exe);
++    if (_NSGetExecutablePath(exe, &sz) == 0 && exe[0]) {
++        static const char *const kExePrefixes[] = {
++            "/System/Library/ExtensionKit/Extensions/",
++            "/System/Library/CoreServices/",
++            "/System/Library/PrivateFrameworks/SkyLight.framework/",
++        };
++        for (size_t i = 0; i < sizeof(kExePrefixes) / sizeof(kExePrefixes[0]); ++i) {
++            if (strncmp(exe, kExePrefixes[i], strlen(kExePrefixes[i])) == 0) return YES;
++        }
++    }
++    return NO;
++}
+ 
+ static BOOL nm_v2_use_realtime_executors(void) {
+     if (const char *env = getenv("NM_V2_REALTIME_EXECUTORS")) {
+@@ -3089,6 +3143,17 @@ static inline BOOL nm_v2_is_window_server_proc(void) {
+     });
+     return sIsWs;
+ }
++// OPD2511 M27a11: allow Apple system UI clients (GeneralSettings etc.) to report Apple1..4
++// just like WindowServer does, so CA's client-side blur/capture paths take the compute-shader
++// route instead of the pingpong fallback and skip the 128-pass finish watchdog.
++static inline BOOL nm_v2_apple_family_ui_enabled(void) {
++    if (nm_v2_is_window_server_proc()) return YES;
++    if (!nm_v2_is_apple_system_ui_proc()) return NO;
++    const char *e = getenv("NM_V2_DISABLE_SYSUI_APPLE_FAMILIES");
++    if (e && e[0] != '\0' && e[0] != '0') return NO;
++    if (access("/tmp/nm_disable_sysui_apple_families", F_OK) == 0) return NO;
++    return YES;
++}
+ 
+ static inline BOOL nm_v2_is_replayd_proc(void) {
+     static BOOL sIsReplayd = NO;
+@@ -3692,10 +3757,15 @@ static void nm_v2_ws_register_queue(id queue);
+ static void nm_v2_ws_drain_pending_submits(void);
+ 
+ __attribute__((constructor)) static void nm_v2_init_ca_pacing_from_bootargs(void) {
+-    if (!nm_v2_is_compositor_name(getprogname())) return;
++    const bool isCompositor = (nm_v2_is_compositor_name(getprogname()) != NO);
++    // OPD2511 M27a11: apply CA triple-buffer latency to Apple system UI processes
++    // (GeneralSettings, System Settings, Finder, Dock, Control Center, ...), not only
++    // WindowServer/backboardd. Client CA renderers left at 2 drawables forced A->B->A
++    // scanout alternation (~99% frame drop) while WindowServer already had 3 buffers.
++    const bool applyTripleBuffer = isCompositor || (nm_v2_is_apple_system_ui_proc() != NO);
+ 
+     // 1. ca-triple-buffer (default on; override with ca-triple-buffer=0) -> CA_FORCE_TRIPLE_BUFFERED_LATENCY
+-    if (!nm_v2_bootarg_set("ca-triple-buffer=0")) {
++    if (applyTripleBuffer && !nm_v2_bootarg_set("ca-triple-buffer=0")) {
+         auto setOption = reinterpret_cast<void (*)(unsigned, bool)>(dlsym(RTLD_DEFAULT, "CASetDebugOption"));
+         auto optionName = reinterpret_cast<const char *(*)(unsigned)>(dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName"));
+         unsigned index = ~0u;
+@@ -3715,10 +3785,14 @@ __attribute__((constructor)) static void nm_v2_init_ca_pacing_from_bootargs(void
+             setOption(index, wantTriple);
+             gNmCaTripleBufCur.store(wantTriple, std::memory_order_relaxed);
+         }
+-        os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: CA_FORCE_TRIPLE_BUFFERED_LATENCY %{public}s (option %u)",
+-               ok ? "set" : "not found", index);
++        os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: CA_FORCE_TRIPLE_BUFFERED_LATENCY %{public}s (option %u, prog=%{public}s)",
++               ok ? "set" : "not found", index, getprogname() ? getprogname() : "?");
+     }
+ 
++    // Client CA processes only need the triple-buffer option above; the remaining
++    // WindowServer hooks apply strictly to the compositor.
++    if (!isCompositor) return;
++
+     // 2. Always hook CAWindowServerDisplay beginExternalUpdate / finishExternalUpdate so
+     // WindowServer RT commit offload (`_rtSubmitExecutor`) stays synchronized before frame handoff
+     // regardless of whether `ca-free-wakeup=1` is passed in boot-args.
+@@ -32050,16 +32124,29 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+         const BOOL isGlQueue = (_queue->_isOpenGLQueue || _queue->_openGLModeEnabled);
+         const BOOL isPureCompute = (_diagDrawCount == 0u && _diagDispatchCount > 0u && !isGlQueue);
+         const uint32_t inlineLimit = isPureCompute ? sInlineComputeMaxOps : sInlineMaxOps;
+-        // Pace unpaced trivial 2D loading-screen spin-presents (e.g. 120-380 FPS <=8-draw
+-        // progress bars via kNMV2PresentNow) to 60 Hz when no heavy 3D/compute CB has committed
+-        // in the past 250 ms. Prevents +15-30 C thermal preheat before benchmark frame 1 while
+-        // preserving timed presents (presentAfterMinimumDuration:/presentAtTime:, e.g. 120 Hz
+-        // PadDisplayBench) and adding zero overhead to 3D/compute workloads or WindowServer.
+-        static const BOOL sDisableLoadingPace = []() -> BOOL {
+-            const char *e = getenv("NATIVE_METAL_DISABLE_LOADING_PACE");
+-            return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
++        // OPD2511 M27a11: this 60 Hz loading-screen throttle used to be ON by default for every
++        // non-WindowServer process. Apple system UI extensions (e.g. GeneralSettings) render a 2D
++        // window with <=8 draws and zero compute dispatches via presentDrawable: (PresentNow), so
++        // they matched this branch and were usleep-pinned to ~60 FPS. Now opt-in only: enable
++        // with NATIVE_METAL_ENABLE_LOADING_PACE=1 or /tmp/nm_enable_loading_pace (polled 1 Hz).
++        static const bool sEnableLoadingPaceEnv = []() -> bool {
++            const char *e = getenv("NATIVE_METAL_ENABLE_LOADING_PACE");
++            return e && e[0] != '\0' && e[0] != '0';
+         }();
+-        if (!sDisableLoadingPace && !nm_v2_is_window_server_proc()) {
++        static std::atomic<BOOL> sLoadingPaceTmpOn{NO};
++        static std::atomic<int64_t> sLoadingPaceTmpCheckNs{0};
++        auto loadingPaceEnabled = [&]() -> BOOL {
++            if (sEnableLoadingPaceEnv) return YES;
++            const int64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            int64_t prevNs = sLoadingPaceTmpCheckNs.load(std::memory_order_relaxed);
++            if (nowNs - prevNs >= 1000000000LL &&
++                sLoadingPaceTmpCheckNs.compare_exchange_strong(prevNs, nowNs, std::memory_order_relaxed)) {
++                sLoadingPaceTmpOn.store(access("/tmp/nm_enable_loading_pace", F_OK) == 0 ? YES : NO,
++                                        std::memory_order_relaxed);
++            }
++            return sLoadingPaceTmpOn.load(std::memory_order_relaxed);
++        };
++        if (loadingPaceEnabled() && !nm_v2_is_window_server_proc()) {
+             static std::atomic<uint64_t> sLastHeavyWorkNs{0};
+             static std::atomic<uint64_t> sLastTrivialPresentNs{0};
+             static std::atomic<uint32_t> sConsecTrivialPresents{0};
+@@ -39243,7 +39330,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+     // Serial dispatches must see writes through persistent useResource: buffers
+     // even when the next argument table has a different token. One buffer
+     // barrier covers all such pointees. Keep concurrent encoders caller-ordered.
+-    if (_pendingDeclaredBufferWrite) {
++    if (_pendingDeclaredBufferWrite && nm_v2_declared_buffer_barrier_enabled()) {
+         [self memoryBarrierWithScope:MTLBarrierScopeBuffers];
+         if (_pendingDeclaredBufferWrite) return; // barrier failed, command buffer carries the error
+     }
+@@ -45490,7 +45577,7 @@ static inline Class nm_v2_device_superclass(void) {
+             // to WindowServer (making Apple1..4 monotonic) now that NativeAdrenoMetalV2 implements
+             // bit-exact XR10 IOSurface shadow unpack/writeback.
+             static const BOOL sWsApple12 = []() {
+-                if (!nm_v2_is_window_server_proc()) return NO;
++                if (!nm_v2_apple_family_ui_enabled()) return NO;
+                 const char *dis = getenv("NM_V2_DISABLE_WS_APPLE2");
+                 if (dis && dis[0] != '\0' && dis[0] != '0') return NO;
+                 if (access("/tmp/nm_disable_ws_apple2", F_OK) == 0) return NO;
+@@ -45506,7 +45593,7 @@ static inline Class nm_v2_device_superclass(void) {
+             // Reporting Apple3 strictly for WindowServer (leaving Apple1/2/4+ NO and all other
+             // apps untouched) disables that legacy stall on Adreno 750's unified-memory TBDR GPU.
+             static const BOOL sWsApple3 = []() {
+-                if (!nm_v2_is_window_server_proc()) return NO;
++                if (!nm_v2_apple_family_ui_enabled()) return NO;
+                 const char *dis = getenv("NM_V2_DISABLE_WS_APPLE3");
+                 if (dis && dis[0] != '\0' && dis[0] != '0') return NO;
+                 if (access("/tmp/nm_disable_ws_apple3", F_OK) == 0) return NO;
+@@ -45525,7 +45612,7 @@ static inline Class nm_v2_device_superclass(void) {
+             // while `supportsTileShaders` stays NO. Scoped strictly to WindowServer so other apps
+             // never assume unsupported render-pass tile shaders.
+             static const BOOL sWsApple4 = []() {
+-                if (!nm_v2_is_window_server_proc()) return NO;
++                if (!nm_v2_apple_family_ui_enabled()) return NO;
+                 const char *dis = getenv("NM_V2_DISABLE_WS_APPLE4");
+                 if (dis && dis[0] != '\0' && dis[0] != '0') return NO;
+                 if (access("/tmp/nm_disable_ws_apple4", F_OK) == 0) return NO;
