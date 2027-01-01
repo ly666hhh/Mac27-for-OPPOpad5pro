@@ -1,0 +1,12 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3877,6 +3877,9 @@
+             const double due = start + effRefresh - 0.0005;
+             const double ahead = start + 1.25 * effRefresh + 0.001;
+             if (now < due) return due < grid ? due : grid;
++            // Keep a future CA deadline if it precedes our late-frame fallback.
++            // Preserve the existing fallback for expired deadlines and idle grids.
++            if (grid > now && grid < ahead) return grid;
+             return now > ahead ? now : ahead;
+         }));
+         os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: ca-free-wakeup on (%.2f ms, hz=%u)", refresh * 1e3, hz);

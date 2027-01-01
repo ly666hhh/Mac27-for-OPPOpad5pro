@@ -21,7 +21,7 @@ on:
         default: "1234"
   push:
     branches:
-      - m27a7/native-metal-cp-protect-fastpath
+      - m27a17/ca-wakeup
 
 jobs:
   build-phase7-runtime:
@@ -79,7 +79,7 @@ jobs:
         run: |
           NM="ws/UniXNU/drivers/NativeMetal"
           # Pure-text + pure-LF guard: binary or CRLF diffs must never be applied in CI or published.
-          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch; do
+          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch 0036-m27a17-ca-wakeup.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
               echo "ERROR: binary patch forbidden under patches/native-metal: $P"; exit 1
@@ -94,11 +94,12 @@ jobs:
             git -C "$NM" checkout --detach 2ff51c48d99817a3ae586108388e8a3af4cd219b
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
-          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch; do
+          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch 0036-m27a17-ca-wakeup.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             git -C "$NM" apply --check "$PATCH"
             git -C "$NM" apply "$PATCH"
           done
+          echo "fafe22cebfa7ba154847cbafa1086334e0a68a98dd9828c442df86ba4c4dde3c  $NM/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm" | shasum -a 256 -c -
           git -C "$NM" diff --stat
       - name: Apply Adreno 840 M2.8 framebuffer vsync observability patch (pure text)
         run: |
@@ -292,20 +293,18 @@ jobs:
           fi
           ls -lh "$OUT/runtime/"
 
-      - name: Stage and hash deliverables
-        if: always()
+      - name: Stage M27a17 GPU addon only
         run: |
           mkdir -p artifact_out
           OUT="ws/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime"
-          if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
-            cp -a "$OUT"/* artifact_out/
-            (cd artifact_out && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          fi
+          test -s "$OUT/gpuaddon.bin"
+          cp "$OUT/gpuaddon.bin" artifact_out/
+          (cd artifact_out && shasum -a 256 gpuaddon.bin > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
-      - name: Upload Phase 7 macOS runtime & Data seed artifact
-        if: always()
+      - name: Upload M27a17 GPU addon
         uses: actions/upload-artifact@v4
         with:
-          name: opd2511-phase7-macos-runtime
+          name: opd2511-m27a17-gpuaddon
           path: artifact_out/
+          if-no-files-found: error
           retention-days: 14
