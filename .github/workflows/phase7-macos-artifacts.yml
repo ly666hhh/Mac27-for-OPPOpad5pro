@@ -75,11 +75,11 @@ jobs:
           test "$(git -C ws/UniXNU-iceland rev-parse HEAD)" = "$ICELAND_SHA"
           cp -a opd2511-repo/UniXNU-sm8850-common ws/UniXNU-sm8850-common
 
-      - name: Pin NativeMetal 46e522aa baseline and apply rebased Adreno 840 M24b patches
+      - name: Pin NativeMetal 2ff51c48 baseline and apply rebased Adreno 840 merged patch
         run: |
           NM="ws/UniXNU/drivers/NativeMetal"
           # Pure-text + pure-LF guard: binary or CRLF diffs must never be applied in CI or published.
-          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch 0033-m27a7-a8xx-cp-protect-o1-bitmap-and-bunch-fastpath.patch 0034-m27a11-sysui-pace-triplebuf-applefams-and-barrier-toggle.patch; do
+          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             if grep -q "GIT binary patch" "$PATCH" || grep -q "^Binary files " "$PATCH"; then
               echo "ERROR: binary patch forbidden under patches/native-metal: $P"; exit 1
@@ -88,13 +88,13 @@ jobs:
               echo "ERROR: $P must be pure LF"; exit 1
             fi
           done
-          # Pin the NativeMetal tree to the exact upstream 46e522aa (PR #153) baseline.
-          if [ "$(git -C "$NM" rev-parse HEAD)" != "46e522aa14d1ee44737b507b442fb0204e431352" ]; then
-            git -C "$NM" fetch --depth 1 origin 46e522aa14d1ee44737b507b442fb0204e431352 || git -C "$NM" fetch --depth 100 origin
-            git -C "$NM" checkout --detach 46e522aa14d1ee44737b507b442fb0204e431352
+          # Pin the NativeMetal tree to the exact upstream 2ff51c48 (PR #155) baseline.
+          if [ "$(git -C "$NM" rev-parse HEAD)" != "2ff51c48d99817a3ae586108388e8a3af4cd219b" ]; then
+            git -C "$NM" fetch --depth 1 origin 2ff51c48d99817a3ae586108388e8a3af4cd219b || git -C "$NM" fetch --depth 100 origin
+            git -C "$NM" checkout --detach 2ff51c48d99817a3ae586108388e8a3af4cd219b
           fi
           echo "NativeMetal baseline: $(git -C "$NM" rev-parse HEAD)"
-          for P in 0031-a840-m24b-on-46e522a.patch 0032-m24b-a840-gmem-clear-promote-and-light-rebind.patch 0033-m27a7-a8xx-cp-protect-o1-bitmap-and-bunch-fastpath.patch 0034-m27a11-sysui-pace-triplebuf-applefams-and-barrier-toggle.patch; do
+          for P in 0035-m27a13-native-metal-155-and-a840-merged-on-2ff51c48.patch; do
             PATCH="$GITHUB_WORKSPACE/opd2511-repo/patches/native-metal/$P"
             git -C "$NM" apply --check "$PATCH"
             git -C "$NM" apply "$PATCH"
